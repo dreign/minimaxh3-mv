@@ -107,7 +107,7 @@ npm start
 - **执行**：UI 工作流 → API prompt 自动转换（含 rgthree Label/Note 跳过、seed 的 `control_after_generate` 跳过、VHS 字典式 widgets），提交到 ComfyUI 后轮询 `/history`，输出文件自动拷到 `workspace/outputs/` 并在节点里播放/下载。
 - **节点参数面板**：节点下半部分有「⚙ 节点参数」，按 ComfyUI 的 `/object_info` 把工作流里**每个节点**的 widget 参数渲染成表单——下拉（枚举）、数字（带 min/max/step）、勾选框、文本框/多行文本自动区分；只列真正可改的项（连线驱动的输入、已被上方图/音/提示词/种子/宽高接管的项会自动隐藏），支持搜索、按节点折叠、改动项高亮与单项 `↺` 还原、整条工作流「重置」。改完直接点运行，值就以 `patch` 形式提交，并且按工作流分别存 localStorage，刷新/重开还在。
 - **兜底**：非常规参数也能用请求里的 `patch`（`{ "节点id": { "输入名": 值 } }`）直接覆盖，等价于手动改节点——面板就是这个 patch 的可视化版本。
-- **每个节点独立绑定**：工作流节点也可以自带配置（`node.data.wf = { workflowId, patch, prompt, seed, width, height, outputName, veda, refImage2, refImage2Name }`）。有这份配置时，节点的下拉框与参数面板只读写自己这一份，不再碰全局选中项——所以同一张画布上可以放 4 个都用 `Minimax+H3+bot` 的节点，各自截取歌曲不同的 8 秒，互不干扰。`veda` 是每个节点自己的稀疏注意力开关，默认关；`refImage2` 是第二张参考图（可选，接到 `ref_images.ref_image_1`）。
+- **每个节点独立绑定**：工作流节点也可以自带配置（`node.data.wf = { workflowId, patch, prompt, seed, width, height, outputName, refImage2, refImage2Name }`）。有这份配置时，节点的下拉框与参数面板只读写自己这一份，不再碰全局选中项——所以同一张画布上可以放 4 个都用 `Minimax+H3+bot` 的节点，各自截取歌曲不同的 8 秒，互不干扰。`refImage2` 是第二张参考图（可选，接到 `ref_images.ref_image_1`）。
 
 ### 📽 分镜台流程预设（默认那条链路）
 
@@ -145,6 +145,7 @@ npm start
 | 逐镜参数 | 每镜独立 `AudioCrop` 区间、独立 `noise_seed`、独立 `filename_prefix`；节点角色（AudioCrop / ResolutionSelector / noise_seed / VHS_VideoCombine）按**节点类型**定位，工作流改版 id 变了也不怕 |
 | 串行执行 | ComfyUI 单队列：逐镜提交 + 1.5s 轮询，单镜进度条实时更新，可 ⏹ 停止，也可只重跑某一镜 |
 | 断点续跑 | 停止/报错/刷新后按钮变「⏵ 继续生成（剩 k 镜 · 从镜 n）」，只跑未完成的镜；中断时服务端还在跑的那一镜会按 `runId` **接回原任务**，不重复占 GPU。停止的镜标记为 `paused`（橙色），真实错误标红，两种都能被继续接手 |
+| 失败自愈 | 单镜失败（显存紧、ComfyUI 重启、8787 轮询断线）先按「失败自动重试（次）」（默认 **3**）**退避重试**（2s→5s→10s，每次换种子 +101），期间仍先试着接回服务端那次任务；次数用尽就把这镜标成 `skipped`（灰虚线）**自动跳过、继续下一镜**，不再整条流水线卡死。连着 3 镜都失败会判定为环境问题、停下并提示检查 ComfyUI。跳过的镜点 `▶` 或「继续生成」可单独补齐，补齐后再合成（缺镜会让后面画面整体前移、音画错位，所以不自动合成）。逻辑抽在 `src/retry.ts`，`retry-test.mjs` 覆盖 26 条断言 |
 | 自动合成 | 全部 done 后自动 `POST /api/stitch`（可关），铺原曲起点、片名、淡入淡出，输出一条长视频 |
 | 下游可选 | 已完成的分镜会展开给「⑩ 拼接成片」，连过去可换起点/片名再拼一版 |
 | 速度档 | 「⚡ 极速 / ⚖ 均衡 / 🎬 高质」一键切「采样步数 + 清晰度」，节点里实时给出「≈ 几分/镜 · 全片多久」 |
@@ -152,6 +153,57 @@ npm start
 - **为什么默认每镜 8 秒**：`AudioCrop` 只吃整秒，H3 长度栅格是 `17n+5`——24fps 下 8 秒 = 192 帧正好对齐，误差 0；换其它秒数会有几帧补偿，长视频里逐镜累计可能导致口型漂移。
 - **规模参考**：整首 144 秒 ≈ 18 镜 × 8 秒；单镜 608×1056 约 4.1–4.4 分钟，全片约 **1.3 小时 GPU**（节点里直接显示预估）。
 - **两条链路都支持续跑**：导演台靠每镜的 `runId` 接回；`⑦ H3 镜头生成` / `⑥ 分镜首帧图` 走服务端 `resume:true` —— `cmd_generate` 跳过 `shots/shot_XX.mp4`、`cmd_keyframes` 跳过 `keyframes/keyframe_XX.png`（>4KB/>1KB 视为有效），只补缺失的，最后仍写完整的 `generate_meta.json` / `keyframes_meta.json`。
+
+### 👥 双人bot导演台（`GET /api/presets/bot-duo`）
+
+工具栏 **👥 双人bot导演台** 载入「👤 人物图 1 / 👤 人物图 2 → 双人导演台 → 拼接」，MP3 在歌曲节点上传。它与单人导演台共用同一套实现（`BotStageNodeInner` 的 `duo` 开关），只是参考图与选人逻辑不同：
+
+| 差异点 | 说明 |
+|---|---|
+| 两张人物图 | 用两个独立的 **`refimage`（👤 人物参考图）节点**各装一张图，连线到导演台；**按连线顺序编号，先连=图1、后连=图2**（`nodeData.duoSwap` 可对调），**不依赖素材区参考图**；两张都就绪才能生成 |
+| 交替分配 | 点「🧩 按 MP3 拆分镜」时按镜号奇偶交替：镜1/3/5 → 图1，镜2/4/6 → 图2，写入每镜的 `person` 字段 |
+| 手动选人 | 每镜显示「本镜人物 👤图1 / 👤图2」切换按钮，点选即改 `person`；改完点该镜 ▶ 重跑生效（提示词与区间不变） |
+| 注入方式 | 每镜只把选中人物的图作为主参考图传给 `runWorkflow.image`（→ `ref_image_0`），`image2` 传 null——**不让两人同框**，避免特征混合。提示词的「图1中的人物」即指本镜主图，无需手改 |
+| 输出命名 | ComfyUI 侧 `duostage/S<n>`，服务端产物 `duostage_S<n>_*.mp4`，与单人版分开 |
+
+运镜、场景、种子、速度档、断点续跑、自动拼接、时间轴镜像（带 `person` 字段）等全部沿用单人导演台，行为一致。
+
+### 🎞 Pika6 bot 导演台（`GET /api/presets/bot-pika6`）
+
+工具栏 **🎞 Pika6 bot 导演台** 载入「歌曲 MP3 → 🎞 Pika6 导演台 → 拼接」，走工作流 **`Minimax+H3+bot+Pika6`**（第三个 `BotStageNodeInner` 变体，`pika` 开关）。
+
+| 项目 | 说明 |
+|---|---|
+| 模型链 | 取自 `H3_Preview_PikaFlex_6step`：`minimax_h3_fl2va_pruned_int8_convrot` + `pika_h3_flex_fl2va_v1_bf16`（strength 1.0）+ `qwen3vl_32b_minimax_h3_nvfp4_awq` CLIP + `minimax_h3_video_vae_int8_convrot` |
+| 采样 | `KSamplerSelect = lcm` + **ManualSigmas 6 步**（`1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0`），取代 BasicScheduler |
+| 音频驱动 | 结构与 4 步 bot 完全一致：ReferenceToVideo → `VRGDG_MiniMaxH3AudioDrive` → AudioCrop（按镜截取），口型跟随原曲 |
+| 人物图 | 用独立的 **`refimage`（👤 人物参考图）节点**（与双人版同一套），上传一张后连线到导演台，取**先连的那一张**；`image2` 仍传 null |
+| 可调项 | 步数写死（前端只读显示「6 步（固定）」），`patchFor` **不 patch `roles.sched`**；速度档只切清晰度（0.45 / 0.6 / 0.75 MP）；种子、宽高比、提示词、运镜、场景照常可改 |
+| 产物 | ComfyUI `pikastage/S<n>` → 服务端 `pikastage_S<n>_*.mp4` |
+| 实测 | 8 秒 / 0.6MP：直连 ComfyUI 178s，经 8787 265s；画质与人物一致性正常，口型正常 |
+
+> 该工作流由 `Minimax+H3+bot.json` 改造生成（节点 id 保持 177/115/129/142 等不变，`roles` 定位沿用），文件在 ComfyUI 的 `user/default/workflows/Minimax+H3+bot+Pika6.json`，可在 ComfyUI 里直接打开对照。
+
+**实现位置**：`src/nodes/index.tsx` 的 `BotStageNodeInner({ duo, pika })` + 导出（`BotStageNode` / `DuoStageNode` / `PikaStageNode`）、`nodeTypes.duostage` / `nodeTypes.pikastage`；`src/store.ts` 的 `NodeKind`；`src/App.tsx` 的节点菜单/预设按钮/配色；`server/presets.cjs` 的 `botDuo()` / `botPika6()` + `server/server.js` 预设路由。
+
+### 📖 故事 bot 画布（`GET /api/presets/story-bot`）
+
+工具栏 **📖 故事 bot 画布** 载入「👤 人物参考图 + 歌曲 MP3 → 📖 故事画布 → 拼接」，基于 Pika6 导演台复制而来（第四个 `BotStageNodeInner` 变体，`story` 开关，工作流同为 `Minimax+H3+bot+Pika6`）。差别是不手写每镜提示词，而是**写一段故事概要，拆镜时自动润色扩写到每一镜**。
+
+| 项目 | 说明 |
+|---|---|
+| 故事概要 | 画布节点里的 `synopsis` 文本框（预设自带一段 106 字示例，可直接改写）；必填，拆镜前会校验 |
+| 拆镜 | 点 **🧩 拆镜并改写故事**：按 MP3 时长算出镜数（同导演台规则：整秒、每镜秒数、镜数），再把概要扩写到 n 段 |
+| 扩写算法 | `src/story.ts`：`splitStoryUnits` 按句读切分（长句按逗号再切）→ `expandStory` 按镜数分配种子（单位多则合并、单位少则把事件展开成连续多镜），每镜套「起承转合」引导词 + **实景背景 + 道具 + 虚化配角 + 光线 + 人物动作**，补成有画面层次的分镜描述；同 seed 可复现、相邻引导词不重复 |
+| 场景与配角 | `SCENE_KEYWORDS` 从概要里的街/店/窗/门/雨/灯/海/山/信/雪等词抽对应实景，未命中用通用背景池；每镜必带一件道具；多人语义（老友/相遇/人群等）时约 72% 镜头加虚化路人、单人故事约 34%；`CLOSE_BACKGROUNDS`/`CLOSE_PROPS` 让大特写/近景只用近身元素，不放远景人群；配角一律不给脸与服装细节，避免串脸 |
+| 提示词 | `DEFAULT_STORY_PROMPT` 用 `{story}` 占位符，顺序是「人物 → 演唱 → `{motion}` → `{story}`」——**演唱句必须紧跟人物描述**，排在长故事之后时人物会全程闭嘴（音频驱动正常，是这句被淹没）；景别/机位同样前置，否则会被长故事描述淹没导致景别不生效；`fillStoryTemplate` 在**全景/大全景**时把「严格保持脸型、眉形、眼睛、鼻梁与唇形不变」替换成「保持服装、发型与整体造型」（远景五官看不清，强求脸型细节会把人物拉大、远景变中景）、把「浅景深」换成「深景深」，并用大件道具（`WIDE_PROPS`）与全身动作（`WIDE_ACTIONS`）——「指间捏钥匙」「眼角笑意」这类近景语言会把镜头拉近；人物固定「图1中的人物」，不写死性别/服装，不写「字幕/水印/入画/角度」等会诱发伪字幕的词；尾句正向描述「背景、道具与远处的人影自然融入画面」，旧画布载入时 `upgradeStoryTemplate` 自动替换掉压制场景的「画面纯净无多余元素」，把 `{motion}` 提到 `{story}` 前，并把旧的句尾演唱句搬成前置的 `SING_CORE`（bot 导演台走 `upgradeSingClause` 同样处理） |
+| 景别与参考图 | 实测：**参考图的构图决定成片构图**。同一段「全景」提示词，大头特写参考图出半身近景，全身立绘参考图出完整全身+街道全景（4 步 turbo 与 Pika6 表现一致，不是 Pika6 特有）。要拍全景多的片子，参考图用全身图（人物占画面 70–90%）；只要中近景用大头照 |
+| 单镜改写 | 展开某镜 →「本镜故事（可单独改写）」框改文字，只影响本镜；提示词里的旧故事片段会原地替换。改后点该镜 ▶ 重跑即可 |
+| 重排运镜 | 🎲 只换景别/机位/运动，`applyMotion` 用 `shot.story` 重拼提示词，不会覆盖故事 |
+| 产物 | ComfyUI `storystage/S<n>` → 服务端 `storystage_S<n>_*.mp4`，与 Pika6、4 步 turbo 版都分开 |
+| 其余 | 参考图取上游 `refimage`（先连那张）、音频驱动、断点续跑、自动拼接、时间轴镜像等全部沿用单人/Pika6 导演台 |
+
+**实现位置**：`src/story.ts`（`splitStoryUnits` / `expandStory` / `fillStoryTemplate` / `DEFAULT_STORY_PROMPT`）；`src/nodes/index.tsx` 的 `BotStageNodeInner({ story })` + `StoryStageNode` + 故事概要/单镜故事 UI + `storystage` 前缀；`src/store.ts` 的 `NodeKind.storystage`；`src/App.tsx` 的节点菜单/预设按钮/连线规则/配色；`server/presets.cjs` 的 `storyBot()` + `server/server.js` 预设路由。
 
 #### 提速（608×1056 / 192 帧实测，同一台 5080 Laptop）
 
@@ -243,12 +295,15 @@ workspace/outputs/<job>_MV.mp4  ← /media/... 以 Range 方式回传给 <video>
 | `GET /api/outputs` | 成片列表 |
 | `GET /api/workflows` | 扫描 ComfyUI workflows 目录，返回选项 + 可绑定槽位（`?refresh=1` 强制重扫） |
 | `GET /api/workflows/:id/nodes` | 该工作流每节点的可编辑参数清单（类型/当前值/枚举/min/max），供参数面板渲染 |
-| `POST /api/workflows/run` | 运行指定工作流：`{workflowId,image,image2,audio,prompt,seed,width,height,patch,outputName,veda,vedaOptions}`；`image2` 会在 `ref_images.ref_image_1` 上补一个 LoadImage（只改本次请求）；`veda:true` 时提交前往 MODEL 链末（LoRA 之后）插 `VedaSparseAttention`，同样不动工作流文件 |
+| `POST /api/workflows/run` | 运行指定工作流：`{workflowId,image,image2,audio,prompt,seed,width,height,patch,outputName}`；`image2` 会在 `ref_images.ref_image_1` 上补一个 LoadImage（只改本次请求） |
 | `GET /api/workflows/run/:id` | 工作流运行状态/日志/输出文件 |
 | `GET /api/uploads` | 已上传素材清单（供工作流节点挑选） |
 | `GET /api/presets/storyboard` | 分镜台流程预设：默认那条 ①→⑧ 链路 + 已绑定素材/参数 |
 | `GET /api/presets/bot-mv` | bot MV 画布预设：带真实素材路径的节点/连线/参数 |
 | `GET /api/presets/bot-mv-auto` | bot 导演台画布预设（按 MP3 时长自动拆分镜） |
+| `GET /api/presets/bot-duo` | 双人bot导演台画布预设（两张人物图交替出镜） |
+| `GET /api/presets/bot-pika6` | Pika6 bot 导演台画布预设（Pika H3 Flex 6 步模型链） |
+| `GET /api/presets/story-bot` | 故事 bot 画布预设（故事概要扩写到每镜，再逐镜生成） |
 | `GET /api/probe?path=` | 媒体探测（ffprobe）：时长/分辨率/编码，导演台拆分镜用 |
 | `POST /api/stitch` | 拼接成片：`{clips,audio,start,fade,title,outputName}` → 成片 URL |
 | `GET /media/...` | 素材/成片文件，支持 Range |

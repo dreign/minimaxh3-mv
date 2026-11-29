@@ -5,7 +5,7 @@ import type { Asset, AssetKind, Analysis, Params, Shot, JobState, Keyframe, Work
 import { DEFAULT_PARAMS } from './types';
 import { pickRandomScene } from './scenes';
 
-export type NodeKind = 'image' | 'audio' | 'lyrics' | 'analyze' | 'storyboard' | 'keyframe' | 'generate' | 'export' | 'workflow' | 'stitch' | 'botstage';
+export type NodeKind = 'image' | 'refimage' | 'audio' | 'lyrics' | 'analyze' | 'storyboard' | 'keyframe' | 'generate' | 'export' | 'workflow' | 'stitch' | 'botstage' | 'duostage' | 'pikastage' | 'storystage';
 
 /** 片名默认从 MP3 文件名取：去掉扩展名，以及上传时加的 `audio_<时间戳>_` 前缀 */
 export function songTitleFromAsset(asset: Asset | null): string {
@@ -159,8 +159,6 @@ const savedCanvas = loadCanvas();
   outputName?: string;
   useImage?: boolean;
   useAudio?: boolean;
-  /** ⚡ Veda 稀疏注意力开关（默认关）；只影响本节点的运行请求 */
-  veda?: boolean;
   /** 第二张参考图（可选）：接到 H3 的 ref_images.ref_image_1，用于服装/场景补充 */
   refImage2?: string;
   refImage2Name?: string;
@@ -196,12 +194,14 @@ export type StageShot = {
   start: string;
   end: string;
   seconds: number;
-  status: 'idle' | 'running' | 'paused' | 'done' | 'error';
+  status: 'idle' | 'running' | 'paused' | 'done' | 'error' | 'skipped';
   progress?: number;
   url?: string;
   /** 该镜的提示词（导演台只有视频提示词），供右侧面板在选中时显示 */
   prompt?: string;
   motionLabel?: string;
+  /** 双人导演台：该镜选用的人物（1=图1，2=图2） */
+  person?: 1 | 2;
 };
 
 interface CanvasState {
@@ -428,10 +428,11 @@ export const useCanvas = create<CanvasState>((set, get) => ({
 
   addNode: (kind) => {
     const labels: Record<NodeKind, string> = {
-      image: '人物参考图', audio: '歌曲 MP3', lyrics: '歌词 LRC/TXT',
+      image: '人物参考图', refimage: '👤 人物参考图', audio: '歌曲 MP3', lyrics: '歌词 LRC/TXT',
       analyze: '节拍与歌词分析', storyboard: '分镜台', keyframe: '分镜首帧图',
       generate: 'H3 镜头生成', export: '合成与导出', workflow: '其他工作流',
-      stitch: '拼接成片', botstage: 'bot 导演台',
+      stitch: '拼接成片', botstage: 'bot 导演台', duostage: '👥 双人bot导演台',
+      pikastage: '🎞 Pika6 bot 导演台', storystage: '📖 故事 bot 画布',
     };
     const n = get().nodes.length;
     set({

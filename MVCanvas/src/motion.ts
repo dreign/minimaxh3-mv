@@ -33,24 +33,27 @@ export const MOTION_ENERGY: { v: 0 | 1 | 2; label: string; tip: string }[] = [
 ];
 
 /** 景别：越靠前越近，tags 表示适合哪些风格 */
+// 注意：H3 会把提示词里偏"文字性"的描述（如"入画""四十五度"）当成要画在屏幕上的字，
+// 实测出现"半景以上入画""45天"这类伪字幕。景别/机位一律用取景范围的自然语言，不带数字与"入画"。
 export const MOTION_SIZE: Piece[] = [
-  { name: '大特写', text: '眼部与大半个面部占满画面的大特写', tags: ['emotion'] },
-  { name: '面部特写', text: '面部特写，脸部占画面主要位置', tags: ['emotion'] },
-  { name: '近景', text: '近景，头顶到锁骨入画', tags: ['emotion', 'story'] },
-  { name: '半身中景', text: '半身中景，胸口以上入画', tags: ['story', 'emotion'] },
-  { name: '中景', text: '中景，腰线以上入画，留出手臂动作', tags: ['story', 'stage'] },
-  { name: '中全景', text: '中全景，膝盖以上入画', tags: ['story', 'stage'] },
-  { name: '全景', text: '全景，人物全身入画并留出头顶空间', tags: ['stage'] },
-  { name: '大全景', text: '大全景，人物在画面中占较小比例，环境成为主体', tags: ['stage'] },
+  { name: '大特写', text: '大特写，从额头到下巴的整张脸占满画面，眼睛与嘴部都完整在画面内', tags: ['emotion'] },
+  { name: '面部特写', text: '面部特写，脸部占满画面大部分区域', tags: ['emotion'] },
+  { name: '近景', text: '近景，取景从头顶到锁骨，画面只有人物上半身', tags: ['emotion', 'story'] },
+  { name: '半身中景', text: '半身中景，取景到胸口以上', tags: ['story', 'emotion'] },
+  { name: '中景', text: '中景，取景到腰线以上，留出手臂动作', tags: ['story', 'stage'] },
+  { name: '中全景', text: '中全景，取景到膝盖以上，人物与周边环境各占画面一半', tags: ['story', 'stage'] },
+  { name: '全景', text: '全景，人物全身完整入镜，头顶与脚下都留出空间', tags: ['stage'] },
+  { name: '大全景', text: '大全景，人物在画面中只占很小一部分，环境与空间占绝大部分', tags: ['stage'] },
 ];
 
 /** 机位：视角与高度，本身不产生运动。只用水平方向的平视/侧拍，不用俯仰与贴地机位 */
 export const MOTION_ANGLE: Piece[] = [
   { name: '正面平视', text: '正面平视机位，镜头与眼睛同高', tags: ['story', 'emotion'] },
   { name: '三四侧', text: '略微偏侧的三四侧机位', tags: ['story', 'emotion', 'stage'] },
-  { name: '正侧', text: '正侧面机位，人物呈剪影感侧脸', tags: ['stage'], sizeBand: [2, 6] },
+  { name: '正侧', text: '正侧面机位，镜头位于人物侧方', tags: ['stage'], sizeBand: [2, 6] },
   { name: '过肩', text: '过肩机位，前景是虚化的肩线与发丝', sizeBand: [2, 5] },
-  { name: '背后侧', text: '背后侧四十五度机位，人物回望镜头', tags: ['stage'], sizeBand: [3, 7] },
+  // 背后侧只在全景/大全景用：中近景里背侧机位会把脸和嘴转出画面，人物看起来像没在唱
+  { name: '背后侧', text: '背后侧方机位，镜头位于人物后方偏侧', tags: ['stage'], sizeBand: [6, 7] },
 ];
 
 /** 运动：镜头本身的动作，lv 决定需要多大幅度（0 稳 / 1 中 / 2 大）。不用上下垂直运动 */
@@ -189,9 +192,35 @@ export function fillTemplate(tpl: string, m: Motion, scene = ''): string {
     .replace(/\{move\}/g, m.move);
 }
 
+/**
+ * 导演台默认提示词。
+ * 避免两类实测会把文字"画"到画面上的写法：
+ *  1) "口型与音频严格同步"这类强指令会让 H3 试图把歌词渲染成伪字幕 → 改成"随音乐自然开口演唱，口型贴合唱词"；
+ *  2) "无字幕无水印"里的"字幕/水印"token 反而激活文字生成 → 用"画面纯净、无多余元素"这类不含文字词的正向约束。
+ */
+/** 演唱指令核心句。必须紧跟人物描述、排在场景与景别之前——实测把「开口演唱」放在句尾时，
+ *  模型会让人物全程闭嘴（音频驱动本身正常，是这句被后面的长描述淹没了）。 */
+export const SING_CORE = '正在张嘴唱歌，嘴巴随歌词明显开合，';
+
+/** 把演唱指令搬到人物描述后面。extra 可追加本画布特有的约束（如「画面主体始终是图1中的人物」）。
+ *  旧模板里这句话是「随音乐自然开口演唱，口型贴合唱词」，位置在末尾，这里一并清掉重排。 */
+export function upgradeSingClause(tpl: string, extra = ''): string {
+  if (tpl.includes('正在张嘴唱歌')) return tpl;
+  const t = tpl.replace(/随音乐自然开口演唱，口型贴合唱词，?/g, '');
+  const clause = extra ? `${SING_CORE}${extra}，` : SING_CORE;
+  const anchor = '图1中的人物';
+  const i = t.indexOf(anchor);
+  if (i < 0) return `${clause}${t}`;
+  const close = t.indexOf('）', i);
+  const at = close >= 0 ? close + 1 : i + anchor.length;
+  const tail = t.slice(at).replace(/^，+/, '');
+  return `${t.slice(0, at)}，${clause}${tail}`;
+}
+
 export const DEFAULT_BOT_PROMPT =
   '图1中的人物（严格保持参考图的脸型、眉形、眼睛、鼻梁与唇形不变），'
-  + '{scene}，{motion}，口型与音频严格同步，电影级柔光，浅景深，镜内一个连续长镜头不切换，无字幕无水印';
+  + SING_CORE
+  + '{scene}，{motion}，电影级柔光，浅景深，镜内一个连续长镜头不切换，画面纯净无多余元素';
 
 /** 组合总数，用于界面提示 */
 export const MOTION_COMBOS = MOTION_SIZE.length * MOTION_ANGLE.length * MOTION_MOVE.length;

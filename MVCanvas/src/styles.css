@@ -115,11 +115,13 @@ select { min-width: 110px; }
 .tl-shot.st-done { border-color: #22c55e; }
 .tl-shot.st-paused { border-color: #fb923c; }
 .tl-shot.st-error { border-color: #ef4444; }
+.tl-shot.st-skipped { border-color: #94a3b8; border-style: dashed; opacity: .8; }
 .tl-prog { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(15, 23, 42, .55); }
 .tl-prog i { display: block; height: 100%; background: #f59e0b; transition: width .4s; }
 .tl-flag { position: absolute; top: 3px; right: 3px; font-size: 10px; line-height: 1; padding: 2px 3px;
   border-radius: 4px; background: rgba(251, 146, 60, .92); color: #fff; }
 .tl-flag.err { background: #ef4444; }
+.tl-flag.skip { background: #94a3b8; }
 
 .toast {
   position: fixed; left: 50%; bottom: 104px; transform: translateX(-50%);
@@ -288,12 +290,6 @@ select { min-width: 110px; }
   color: var(--text); text-align: left;
 }
 .wf-panel-meta { margin-left: auto; font-weight: 400; font-size: 10px; color: var(--muted); white-space: nowrap; }
-/* ⚡ Veda 开关：贴在参数面板标题下，默认关 */
-.wf-veda {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  padding: 4px 8px 6px; border-top: 1px dashed var(--line);
-}
-.wf-veda.on .check { color: #6d28d9; font-weight: 600; }
 .wf-caret { width: 9px; color: var(--muted); font-size: 9px; flex: none; }
 .wf-search { width: calc(100% - 16px); margin: 0 8px 6px; padding: 4px 8px; font-size: 11px; border-radius: 6px; }
 .wf-list {
@@ -373,6 +369,8 @@ textarea.wf-input { resize: vertical; line-height: 1.35; }
 .bot-shot.paused { border-color: #fdba74; background: #fff7ed; }
 .bot-shot.done { border-color: #bbf7d0; background: #f0fdf4; }
 .bot-shot.error { border-color: #fecaca; background: #fef2f2; }
+/* skipped：自动重试次数用尽后被跳过的镜，用灰虚线表示「略过、可补」 */
+.bot-shot.skipped { border-color: #cbd5e1; border-style: dashed; background: #f8fafc; opacity: .92; }
 .bot-shot-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .bot-shot-title { font-size: 11px; font-weight: 700; color: #334155; flex: 1 1 auto; min-width: 0; }
 .bot-shot-time { font-size: 10px; color: var(--muted); white-space: nowrap; }
@@ -387,10 +385,12 @@ textarea.wf-input { resize: vertical; line-height: 1.35; }
 .bot-dot.paused { background: #fb923c; }
 .bot-dot.done { background: #22c55e; }
 .bot-dot.error { background: #ef4444; }
+.bot-dot.skipped { background: #94a3b8; }
 .bot-bar { height: 3px; border-radius: 2px; background: #fde68a; overflow: hidden; margin-top: 4px; }
 .bot-bar i { display: block; height: 100%; background: #f59e0b; transition: width .4s; }
 .bot-shot-meta { font-size: 10px; color: var(--muted); margin-top: 3px; display: flex; gap: 8px; flex-wrap: wrap; }
 .bot-shot-meta.err { color: #dc2626; }
+.bot-shot-meta.warn { color: #c2410c; }
 .bot-shot-meta a { color: #2563eb; }
 .bot-shot-prompt { width: 100%; resize: vertical; font-size: 11px; margin-top: 5px; }
 .bot-shot-motion {
@@ -407,3 +407,16 @@ textarea.wf-input { resize: vertical; line-height: 1.35; }
 }
 .bot-chip:hover { border-color: #c4b5fd; color: #7c3aed; }
 .bot-chip.on { background: #f5f3ff; border-color: #a78bfa; color: #6d28d9; font-weight: 700; }
+
+/* 双人导演台：上游两个人物参考图节点的缩略预览（图1 / 图2） */
+.duo-refs { display: flex; gap: 8px; align-items: flex-start; }
+.duo-ref { flex: 1; min-width: 0; }
+.duo-ref-pic {
+  height: 96px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafc;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+}
+.duo-ref-pic img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.duo-ref-empty { font-size: 10px; color: var(--muted); }
+.duo-ref-cap { display: flex; gap: 6px; align-items: center; font-size: 10px; margin-top: 3px; }
+.duo-ref-cap b { color: #be185d; flex: 0 0 auto; }
+.duo-ref-cap span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

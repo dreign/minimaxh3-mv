@@ -11,10 +11,10 @@ import type { JobState } from './types';
 import './styles.css';
 
 const ALLOWED: Record<NodeKind, NodeKind[]> = {
-  image: ['analyze', 'botstage'], audio: ['analyze', 'botstage'], lyrics: ['analyze'],
+  image: ['analyze', 'botstage'], refimage: ['duostage', 'pikastage', 'storystage'], audio: ['analyze', 'botstage', 'duostage', 'pikastage', 'storystage'], lyrics: ['analyze'],
   analyze: ['storyboard'], storyboard: ['keyframe'], keyframe: ['generate'],
   generate: ['export'], export: [], workflow: ['stitch'], stitch: [],
-  botstage: ['stitch'],
+  botstage: ['stitch'], duostage: ['stitch'], pikastage: ['stitch'], storystage: ['stitch'],
 };
 
 /** 时间轴缩略视频：默认展示首帧，悬停播放、移出暂停，避免所有镜头同时解码 */
@@ -291,7 +291,7 @@ function Canvas() {
         <div className="toolbar">
           <select defaultValue="" onChange={(e) => { if (e.target.value) { addNode(e.target.value as NodeKind); e.target.value = ''; } }}>
             <option value="">＋ 添加节点</option>
-            <option value="image">人物参考图</option><option value="audio">歌曲 MP3</option>
+            <option value="image">人物参考图</option><option value="refimage">👤 人物参考图（双人用）</option><option value="audio">歌曲 MP3</option>
             <option value="lyrics">歌词</option><option value="analyze">节拍分析</option>
             <option value="storyboard">分镜台</option><option value="keyframe">首帧图</option>
             <option value="generate">H3 生成</option>
@@ -299,6 +299,9 @@ function Canvas() {
             <option value="workflow">其他工作流</option>
             <option value="stitch">拼接成片</option>
             <option value="botstage">bot 导演台</option>
+            <option value="duostage">👥 双人bot导演台</option>
+            <option value="pikastage">🎞 Pika6 bot 导演台</option>
+            <option value="storystage">📖 故事 bot 画布</option>
           </select>
           <button className="btn" onClick={() => newCanvas('storyboard')} disabled={presetBusy}
             title="载入默认分镜台流程：① 参考图 + ② MP3 → ④ 节拍分析 → ⑤ 分镜台 → ⑥ 首帧图 → ⑦ 逐镜生成 → ⑧ 合成（也可直接点「⚡ 一键生成 MV」）">
@@ -311,6 +314,18 @@ function Canvas() {
           <button className="btn" onClick={() => newCanvas('bot-mv-auto')} disabled={presetBusy}
             title="载入 bot 导演台画布：按 MP3 时长自动拆分镜，逐镜跑完自动合成一条长视频（整首歌约 1 小时 GPU）">
             {presetBusy ? '载入中…' : '🧭 bot 导演台'}
+          </button>
+          <button className="btn" onClick={() => newCanvas('bot-duo')} disabled={presetBusy}
+            title="载入双人bot导演台：上传两张人物图，逐镜指定图1/图2交替出镜，可手动切换；按 MP3 时长拆镜并合成">
+            {presetBusy ? '载入中…' : '👥 双人bot导演台'}
+          </button>
+          <button className="btn" onClick={() => newCanvas('bot-pika6')} disabled={presetBusy}
+            title="载入 Pika6 bot 导演台：Pika H3 Flex fl2va + lcm + 6 步 ManualSigmas，音频驱动口型；步数固定，只调清晰度">
+            {presetBusy ? '载入中…' : '🎞 Pika6 bot 导演台'}
+          </button>
+          <button className="btn" onClick={() => newCanvas('story-bot')} disabled={presetBusy}
+            title="载入故事 bot 画布：写一段故事概要，拆镜时自动润色扩写到每一镜，再逐镜生成视频并拼接（Pika6 6 步）">
+            {presetBusy ? '载入中…' : '📖 故事 bot 画布'}
           </button>
           <button className="btn" onClick={() => fitView({ padding: 0.15, duration: 500 })}>适应画布</button>
           <button className="btn" onClick={deleteSelection} disabled={!selectedCount}
@@ -346,6 +361,10 @@ function Canvas() {
               return k === 'export' ? '#34d399' : k === 'stitch' ? '#34d399' : k === 'generate' ? '#f97316'
                 : k === 'keyframe' ? '#fb923c' : k === 'storyboard' ? '#f472b6'
                 : k === 'botstage' ? '#a78bfa'
+                : k === 'duostage' ? '#f472b6'
+                : k === 'pikastage' ? '#38bdf8'
+                : k === 'storystage' ? '#fbbf24'
+                : k === 'refimage' ? '#f9a8d4'
                 : k === 'workflow' ? '#818cf8' : '#93c5fd';
             }} />
           </ReactFlow>
@@ -422,7 +441,7 @@ function Canvas() {
           {useStage && stageShots.map((s) => (
             <div key={`${s.nodeId}-${s.n}`} className={`tl-shot st-${s.status} ${selectedShot === s.n ? 'active' : ''}`}
               style={{ flexGrow: Math.max(1, s.seconds) }}
-              title={`#${s.n} ${s.start}-${s.end}s · ${s.label || '导演台镜头'}${s.status === 'done' ? ' · 已完成' : s.status === 'running' ? ` · 生成中 ${Math.round((s.progress || 0) * 100)}%` : ''}`}
+              title={`#${s.n} ${s.start}-${s.end}s · ${s.label || '导演台镜头'}${s.status === 'done' ? ' · 已完成' : s.status === 'running' ? ` · 生成中 ${Math.round((s.progress || 0) * 100)}%` : s.status === 'skipped' ? ' · 连续失败已跳过（可单独重跑）' : ''}`}
               onClick={() => {
                 setSelectedShot(s.n);
                 if (stageNodeId) fitView({ nodes: [{ id: stageNodeId }], duration: 500, padding: 1.4 });
@@ -432,6 +451,7 @@ function Canvas() {
                 {s.status === 'running' && <div className="tl-prog"><i style={{ width: `${Math.round((s.progress || 0) * 100)}%` }} /></div>}
                 {s.status === 'paused' && <span className="tl-flag">⏸</span>}
                 {s.status === 'error' && <span className="tl-flag err">!</span>}
+                {s.status === 'skipped' && <span className="tl-flag skip">⏭</span>}
               </div>
               <div className="tl-meta">
                 <span>#{s.n}</span>

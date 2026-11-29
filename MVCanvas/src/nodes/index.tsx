@@ -5,10 +5,14 @@ import { useCanvas, missingAssets, songTitleFromAsset, type WfNodeConfig } from 
 import type { Shot, WorkflowNodeInfo, WorkflowParam, WorkflowRun } from '../types';
 import { SCENE_PRESETS, matchScenePreset, pickRandomScene } from '../scenes';
 import {
-  buildMotions, fillTemplate, DEFAULT_BOT_PROMPT,
+  buildMotions, fillTemplate, DEFAULT_BOT_PROMPT, upgradeSingClause,
   MOTION_STYLES, MOTION_ENERGY, MOTION_COMBOS,
   type Motion, type MotionStyle,
 } from '../motion';
+import {
+  expandStory, fillStoryTemplate, DEFAULT_STORY_PROMPT, upgradeStoryTemplate,
+} from '../story';
+import { runShotWithRetry } from '../retry';
 
 const SECTION_COLOR: Record<string, string> = {
   intro: '#94a3b8', verse: '#60a5fa', prechorus: '#a78bfa',
@@ -224,6 +228,59 @@ export function ImageNode() {
         </button>
       )}
       {!asset && <div className="asset-hint mt8">未就绪 · 点击上传参考图</div>}
+      {error && <div className="err">{error}</div>}
+    </NodeShell>
+  );
+}
+
+/** 双人导演台专用的人物参考图节点：一张图一个节点，连线进双人导演台后
+ *  按连线顺序自动编号为图1 / 图2（先连的算图1），分镜时按编号交替取用。 */
+export function RefImageNode() {
+  const nodeId = useNodeId();
+  const nodeData = useCanvas((s) => (nodeId ? s.nodes.find((n: any) => n.id === nodeId)?.data : undefined));
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const image = String(nodeData?.image || '');
+  const imageName = String(nodeData?.imageName || '');
+
+  const onFile = async (file?: File) => {
+    if (!file || !nodeId) return;
+    setBusy(true); setError('');
+    try {
+      const a = await api.upload('image', file);
+      useCanvas.getState().setNodeData(nodeId, { image: a.path, imageName: file.name });
+    } catch (e: any) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  const clear = () => {
+    if (nodeId) useCanvas.getState().setNodeData(nodeId, { image: '', imageName: '' });
+  };
+
+  return (
+    <NodeShell label={String(nodeData?.label || '👤 人物参考图')} icon="👤" accent="#f9a8d4" width={252}>
+      <Handle type="source" position={Position.Right} id="out" />
+      <input ref={inputRef} type="file" accept="image/*" hidden
+        onChange={(e) => { onFile(e.target.files?.[0]); e.currentTarget.value = ''; }} />
+      {image ? (
+        <>
+          <div className="asset-preview" style={{ height: 170 }}>
+            <img src={mediaUrl(image)} alt="人物参考图" />
+          </div>
+          <div className="row gap8 mt8">
+            <div className="asset-name" style={{ flex: 1 }} title={imageName}>{imageName}</div>
+            <button className="btn tiny" onClick={() => inputRef.current?.click()}>更换</button>
+            <button className="btn tiny ghost" onClick={clear}>清除</button>
+          </div>
+        </>
+      ) : (
+        <button className={`dropzone ${busy ? 'busy' : ''}`} onClick={() => inputRef.current?.click()}>
+          <span className="drop-icon">＋</span>
+          <span>{busy ? '上传中…' : '点击上传人物图'}</span>
+          <small>清晰正脸 / 半身照</small>
+        </button>
+      )}
+      <div className="muted tiny-text mt8">连到「👥 双人bot导演台」：先连的算图1，后连的算图2</div>
       {error && <div className="err">{error}</div>}
     </NodeShell>
   );
@@ -994,8 +1051,6 @@ export function WorkflowNode() {
   const [outputName, setOutputName] = useState(cfg?.outputName ?? '');
   const [useImage, setUseImage] = useState(cfg?.useImage ?? true);
   const [useAudio, setUseAudio] = useState(cfg?.useAudio ?? true);
-  /** ⚡ Veda：只作用于本节点的运行请求，默认关 */
-  const [veda, setVeda] = useState(!!cfg?.veda);
   /** 第二张参考图（可选）：接到 ref_images.ref_image_1，用于服装/场景补充 */
   const [refImage2, setRefImage2] = useState(cfg?.refImage2 || '');
   const [refImage2Name, setRefImage2Name] = useState(cfg?.refImage2Name || '');
@@ -1129,7 +1184,7 @@ export function WorkflowNode() {
     setError('');
     // 画布预设节点：把当前控件值写回节点，保存画布 / 刷新后仍能复现
     if (cfg && nodeId) {
-      setNodeWf(nodeId, { prompt, seed, width, height, outputName, useImage, useAudio, veda, refImage2, refImage2Name });
+      setNodeWf(nodeId, { prompt, seed, width, height, outputName, useImage, useAudio, refImage2, refImage2Name });
     }
     try {
       const { runId } = await api.runWorkflow({
@@ -1143,8 +1198,6 @@ export function WorkflowNode() {
         height: hasDim ? height : 0,
         patch: patchForRun(),
         outputName: outputName || wf.name,
-        veda,
-        vedaOptions: veda ? { sparsity: '32' } : null,
       });
       setRun({ id: runId, workflowId: wf.id, workflowName: wf.name, status: 'running', stage: '排队中', progress: 0, logs: [] });
       startPoll(runId);
@@ -1293,19 +1346,6 @@ export function WorkflowNode() {
             )}
           </div>
 
-          <div className={`wf-veda${veda ? ' on' : ''}`}>
-            <label className="check"
-              title="Veda 稀疏注意力：提交时在 SageAttentionPatch 之后插一个 Veda 节点，不改工作流文件。768×1280 以上约 1.3–1.4× 提速；608 短镜头下 attention 占比小，收益不明显。需已安装 veda-sparse-attention">
-              <input type="checkbox" checked={veda}
-                onChange={(e) => {
-                  setVeda(e.target.checked);
-                  if (cfg && nodeId) setNodeWf(nodeId, { veda: e.target.checked });
-                }} />
-              ⚡ Veda 稀疏注意力
-            </label>
-            <span className="muted tiny-text">{veda ? '本次运行启用' : '默认关闭 · 768+ 才划算'}</span>
-          </div>
-
           {paramsOpen && (
             <>
               {nodesError && <div className="err tiny-text">{nodesError}</div>}
@@ -1451,7 +1491,24 @@ const stripVerticalMotion = (s: string) => s
   .replace(/降镜/g, '缓拉')
   .replace(/缓抬|缓下移/g, '静止微浮');
 
-type BotShotStatus = 'idle' | 'running' | 'paused' | 'done' | 'error';
+/**
+ * H3 会把提示词里偏"文字性"的描述画成伪字幕：景别"XX入画"、机位数字"四十五度"、
+ * 强指令"口型与音频严格同步"（诱发歌词幻觉），而"无字幕无水印"里的"字幕/水印"token 反而激活文字生成。
+ * 旧画布里保存的这类文案在加载时一次性换成不触发文字的写法。
+ */
+const stripTextHallucination = (s: string) => s
+  .replace(/口型与音频严格同步/g, '随音乐自然开口演唱，口型贴合唱词')
+  .replace(/无字幕无水印/g, '画面纯净无多余元素')
+  .replace(/无字幕|无水印/g, '画面纯净')
+  .replace(/头顶到锁骨入画/g, '取景从头顶到锁骨')
+  .replace(/胸口以上入画/g, '取景到胸口以上')
+  .replace(/腰线以上入画/g, '取景到腰线以上')
+  .replace(/膝盖以上入画/g, '取景到膝盖以上')
+  .replace(/人物全身入画并留出头顶空间/g, '人物完整入镜并留出头顶空间')
+  .replace(/背后侧四十五度机位/g, '背后侧方机位');
+
+/** skipped：自动重试次数用尽后放弃的镜头，不阻塞整条流水线，可单独 ▶ 重跑 */
+type BotShotStatus = 'idle' | 'running' | 'paused' | 'done' | 'error' | 'skipped';
 type BotShot = {
   n: number;
   label: string;
@@ -1470,16 +1527,28 @@ type BotShot = {
   elapsed?: number;
   runId?: string;
   error?: string;
+  /** 这一镜已经尝试过的次数（含首跑）：>0 说明在自动重试，重试时顺手换个种子 */
+  tries?: number;
+  /** 双人版：本镜选用的人物（1=图1，2=图2）。单人版忽略 */
+  person?: 1 | 2;
+  /** 故事版：本镜扩写后的故事段落（展示 + 手改） */
+  story?: string;
 };
 
-export function BotStageNode() {
+/** 单人 / 双人 / Pika6 / 故事版 bot 导演台共用的实现。
+ *  duo=true 启用双人物图与逐镜选人；pika=true 走 Pika H3 Flex 的 6 步工作流（步数固定，只调分辨率）；
+ *  story=true 走故事画布：输入故事概要，拆镜时润色扩写到足够每镜长度，再逐镜生成。 */
+function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?: boolean; pika?: boolean; story?: boolean }) {
   const nodeId = useNodeId();
   const { fitView } = useReactFlow();
   const nodeData = useCanvas((s) => (nodeId ? s.nodes.find((n: any) => n.id === nodeId)?.data : undefined));
   const assets = useCanvas((s) => s.assets);
   const params = useCanvas((s) => s.params);
+  const edges = useCanvas((s) => s.edges);
+  const allNodes = useCanvas((s) => s.nodes);
 
-  const workflowId = String(nodeData?.workflowId || 'Minimax+H3+bot');
+  // 故事版复用 Pika6 工作流（Pika H3 Flex 6 步 + 音频驱动），只把提示词换成故事段落
+  const workflowId = String(nodeData?.workflowId || (pika || story ? 'Minimax+H3+bot+Pika6' : 'Minimax+H3+bot'));
   const [audioDur, setAudioDur] = useState(0);
   const [probeError, setProbeError] = useState('');
   const [start, setStart] = useState(String(nodeData?.audioStart ?? '0:00'));
@@ -1487,17 +1556,23 @@ export function BotStageNode() {
   const [useSec, setUseSec] = useState(String(nodeData?.useSeconds ?? ''));
   const [count, setCount] = useState(String(nodeData?.shotCount ?? ''));
   const [mp, setMp] = useState(Number(nodeData?.megapixels ?? 0.6));
-  const [steps, setSteps] = useState(Number(nodeData?.steps ?? 4));
-  /** ⚡ Veda：逐镜运行时都带上，默认关 */
-  const [veda, setVeda] = useState(nodeData?.veda === true);
+  const [steps, setSteps] = useState(Number(nodeData?.steps ?? (pika ? 6 : 4)));
   const [aspect, setAspect] = useState(String(nodeData?.aspect ?? '9:16 (Portrait Widescreen)'));
   const [seed0, setSeed0] = useState(Number(nodeData?.baseSeed ?? params.seed ?? 2026112501));
-  const [tpl, setTpl] = useState(stripVerticalMotion(stripOldWardrobe(String(nodeData?.prompt ?? DEFAULT_BOT_PROMPT))));
-  /** 场景预设：默认随机抽一个；拆分镜时写进每镜提示词，随节点持久化 */
-  const [scene, setScene] = useState(String(nodeData?.scene ?? ''));
+  const [tpl, setTpl] = useState((() => {
+    const cleaned = stripTextHallucination(stripVerticalMotion(stripOldWardrobe(String(nodeData?.prompt ?? (story ? DEFAULT_STORY_PROMPT : DEFAULT_BOT_PROMPT)))));
+    // 老故事画布的「画面纯净无多余元素」会压制背景/配角，载入时升级成正向描述
+    // 两种画布都把演唱指令搬到人物描述后（旧模板排在句尾，模型会让人物全程闭嘴）
+    return story ? upgradeStoryTemplate(cleaned) : upgradeSingClause(cleaned);
+  })());
+  /** 场景预设：默认随机抽一个；拆分镜时写进每镜提示词，随节点持久化。
+   *  故事画布例外——场景本来就写在故事概要里，不能再抽独立场景（否则会混入「地铁站」等无关场景文本）。 */
+  const [scene, setScene] = useState(String(story ? '' : (nodeData?.scene ?? '')));
+  /** 故事概要：用户写一小段故事，拆镜时由 story.ts 润色扩写到足够每镜长度 */
+  const [synopsis, setSynopsis] = useState(String(nodeData?.synopsis ?? ''));
   const sceneInitRef = useRef(false);
   useEffect(() => {
-    if (sceneInitRef.current) return;
+    if (story || sceneInitRef.current) return;
     sceneInitRef.current = true;
     if (!nodeData?.scene) {
       const picked = pickRandomScene();
@@ -1513,10 +1588,27 @@ export function BotStageNode() {
     [0, 1, 2].includes(Number(nodeData?.motionEnergy)) ? (Number(nodeData.motionEnergy) as 0 | 1 | 2) : 1,
   );
   const [autoStitch, setAutoStitch] = useState(nodeData?.autoStitch !== false);
+  /** 单镜连续失败后自动重试几次，仍失败就跳过这一镜、继续下一镜（0＝不重试）。默认 3 次。 */
+  const [retry, setRetry] = useState(() => {
+    const v = Number(nodeData?.retry);
+    return Number.isFinite(v) && v >= 0 ? Math.min(8, Math.round(v)) : 3;
+  });
   const { title, onChange: setTitle } = useAutoTitle(nodeId, nodeData?.title, nodeData?.titleEdited);
   const [fade, setFade] = useState(Number(nodeData?.fade ?? 0.6));
   const [outputName, setOutputName] = useState(String(nodeData?.outputName ?? 'botMV_长视频'));
-  const [shots, setShots] = useState<BotShot[]>(() => (Array.isArray(nodeData?.shots) ? nodeData.shots : []));
+  /** 载入旧故事画布时，清掉历史上被随机场景注入到每镜提示词里的场景文本
+   *  （如「地铁站，夜晚，人群」）。故事画布的场景只应来自故事概要本身。 */
+  const [shots, setShots] = useState<BotShot[]>(() => {
+    const raw: BotShot[] = Array.isArray(nodeData?.shots) ? nodeData.shots : [];
+    const injected = story ? String(nodeData?.scene ?? '').trim() : '';
+    if (!injected) return raw;
+    return raw.map((s: BotShot) => {
+      const p = String(s.prompt || '');
+      if (!p.includes(injected)) return s;
+      const cleaned = p.split(injected).join('').replace(/，{2,}/g, '，').replace(/^，/, '').trim();
+      return { ...s, prompt: cleaned };
+    });
+  });
   const [result, setResult] = useState<any>(nodeData?.result || null);
   const [busy, setBusy] = useState(false);
   /** 正在按 runId 接回上次中断的镜头（此时还没有新任务进度，单独给个提示） */
@@ -1526,11 +1618,28 @@ export function BotStageNode() {
   /** 停止/中断后的温和提示（区别于红色报错）：告诉用户还剩多少镜、从哪继续 */
   const [notice, setNotice] = useState('');
   const [open, setOpen] = useState<number | null>(null);
-  /** 第二张参考图（可选）：所有镜头共用，接到 ref_images.ref_image_1 */
+  /** 单人版：第二张参考图（可选，所有镜头共用的服装/场景补充），内嵌在节点里上传 */
   const [refImage2, setRefImage2] = useState(nodeData?.refImage2 || '');
   const [refImage2Name, setRefImage2Name] = useState(nodeData?.refImage2Name || '');
   const [refBusy, setRefBusy] = useState(false);
   const ref2Ref = useRef<HTMLInputElement>(null);
+  /** 双人版 / Pika6 版：人物图来自上游「👤 人物参考图」节点，按连线顺序编号（先连=图1）。
+   *  nodeData.duoSwap 可把两图对调（仅双人版生效）；老画布里内嵌上传的 refImage1/refImage2 继续兼容。 */
+  const orderedRefs = (() => {
+    if (!nodeId) return [] as any[];
+    const ups = edges
+      .filter((e: any) => e.target === nodeId)
+      .map((e: any) => allNodes.find((n: any) => n.id === e.source))
+      .filter((n: any) => n?.type === 'refimage');
+    return nodeData?.duoSwap ? [...ups].reverse() : ups;
+  })();
+  const ref1 = (duo || pika || story) ? String(orderedRefs[0]?.data?.image || nodeData?.refImage1 || '') : '';
+  const ref1Name = (duo || pika || story) ? String(orderedRefs[0]?.data?.imageName || nodeData?.refImage1Name || '') : '';
+  const ref2 = duo ? String(orderedRefs[1]?.data?.image || nodeData?.refImage2 || '') : '';
+  const ref2Name = duo ? String(orderedRefs[1]?.data?.imageName || nodeData?.refImage2Name || '') : '';
+  const duoSwap = !!nodeData?.duoSwap;
+  /** 上游连着几个「人物参考图」节点（用于提示用户还差几个） */
+  const refLinked = orderedRefs.length;
   /** 工作流里角色节点的 id：换工作流版本也能定位 AudioCrop / 分辨率 / 种子 / 合成节点 */
   const [roles, setRoles] = useState({ crop: '177', res: '115', seed: '129', combine: '142', sched: '124' });
   const cancelRef = useRef(false);
@@ -1548,7 +1657,7 @@ export function BotStageNode() {
     // 老画布里保存的旧默认提示词也一起改掉，免得「重新载入画布」后又写回人物服装/俯仰运镜
     const oldPrompt = nodeData?.prompt;
     if (typeof oldPrompt === 'string') {
-      const cleaned = stripVerticalMotion(stripOldWardrobe(oldPrompt));
+      const cleaned = stripTextHallucination(stripVerticalMotion(stripOldWardrobe(oldPrompt)));
       if (cleaned !== oldPrompt) persist({ prompt: cleaned });
     }
     let next = shots;
@@ -1559,9 +1668,9 @@ export function BotStageNode() {
     }
     // 已拆好的镜头也清一遍，免得旧提示词里还残留「仰拍 / 俯拍 / 升降」
     const cleanedShots = next.map((s) => {
-      const prompt = stripVerticalMotion(s.prompt || '');
-      const motion = stripVerticalMotion(s.motion || '');
-      const motionLabel = stripVerticalMotion(s.motionLabel || '');
+      const prompt = stripTextHallucination(stripVerticalMotion(s.prompt || ''));
+      const motion = stripTextHallucination(stripVerticalMotion(s.motion || ''));
+      const motionLabel = stripTextHallucination(stripVerticalMotion(s.motionLabel || ''));
       return prompt === (s.prompt || '') && motion === (s.motion || '') && motionLabel === (s.motionLabel || '')
         ? s
         : { ...s, prompt, motion, motionLabel };
@@ -1580,6 +1689,7 @@ export function BotStageNode() {
       start: s.start, end: s.end, seconds: s.seconds,
       status: s.status, progress: s.progress, url: s.url,
       prompt: s.prompt, motionLabel: s.motionLabel,
+      ...(duo ? { person: s.person || 1 } : {}),
     })));
   }, [nodeId, shots]);
 
@@ -1593,7 +1703,8 @@ export function BotStageNode() {
       persist({ refImage2: a.path, refImage2Name: file.name });
     } catch (e: any) { setError(e.message); }
     finally { setRefBusy(false); }
-  };  const clearRef2 = () => {
+  };
+  const clearRef2 = () => {
     setRefImage2(''); setRefImage2Name('');
     persist({ refImage2: '', refImage2Name: '' });
   };
@@ -1641,9 +1752,11 @@ export function BotStageNode() {
     ? Math.min(remainAll, Math.round(useNum)) : remainAll;
   const doneCount = shots.filter((s) => s.status === 'done').length;
 
-  /** 按 MP3 时长拆分镜：整数秒 + 运镜轮换 + 逐镜独立种子 */
+  /** 按 MP3 时长拆分镜：整数秒 + 运镜轮换 + 逐镜独立种子。
+   *  故事版：先把故事概要润色扩写到 n 段，逐镜用 {story} 拼进提示词。 */
   const split = () => {
     if (!audioDur) { setError(probeError || '还没读到 MP3 时长（先在上面选好歌曲）'); return; }
+    if (story && !synopsis.trim()) { setError('先写一段故事概要，拆镜时会把它润色改写到每一镜'); return; }
     const avail = total;
     if (avail < 3) { setError('可用时长不足 3 秒，请把起点往前调或加大截取时长'); return; }
     const perSec = Math.max(2, Math.min(20, Math.round(per) || 8));
@@ -1654,6 +1767,8 @@ export function BotStageNode() {
     while (n > 1 && Math.floor(avail / n) < Math.min(3, perSec)) n -= 1;
     const base = Math.floor(avail / n);
     const motions = buildMotions(n, { style: motionStyle, energy: motionEnergy, seed: seed0 });
+    // 故事扩写：一段概要 → n 段逐镜故事，同 seed 可复现
+    const beats = story ? expandStory(synopsis, n, seed0, motions.map((m) => m.size)) : [];
 
     const list: BotShot[] = [];
     let cur = s0;
@@ -1661,15 +1776,20 @@ export function BotStageNode() {
       const len = i === n - 1 ? (s0 + avail) - cur : base;
       if (len <= 0) break;
       const m = motions[i];
+      // 双人版：镜1图1、镜2图2、镜3图1…依次交替，随后每镜可手动改
+      const person: 1 | 2 = duo ? (i % 2 === 0 ? 1 : 2) : 1;
+      const beatText = story ? (beats[i]?.text || '') : '';
       list.push({
         n: i + 1,
-        label: `镜${i + 1} · ${m.label}`,
+        label: `镜${i + 1} · ${m.label}${duo ? ` · 图${person}` : ''}`,
         start: clock(cur), end: clock(cur + len), seconds: len,
-        prompt: fillTemplate(tpl, m, scene),
+        prompt: story ? fillStoryTemplate(tpl, m, beatText, scene) : fillTemplate(tpl, m, scene),
         motion: m.text,
         motionLabel: m.label,
         seed: seed0 + i,
         status: 'idle',
+        person,
+        story: beatText,
       });
       cur += len;
     }
@@ -1681,7 +1801,7 @@ export function BotStageNode() {
     persist({
       shots: list, result: null, audioStart: start, shotSeconds: perSec, shotCount: count, useSeconds: useSec,
       megapixels: mp, steps, aspect, baseSeed: seed0, prompt: tpl, autoStitch, title, fade, outputName,
-      motionStyle, motionEnergy, scene,
+      motionStyle, motionEnergy, scene, synopsis, retry,
     });
     // 拆分后节点会突然变高，重新取景一次，否则底部按钮会被视口裁掉
     window.setTimeout(() => fitView({ padding: 0.1, duration: 450 }), 260);
@@ -1690,14 +1810,15 @@ export function BotStageNode() {
   const updateAt = (idx: number, patch: Partial<BotShot>) =>
     setShots((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
 
-  /** 把新运镜写回某一镜：能定位到旧运镜就原地替换，否则按模板重拼（提示词已被手改过的情况） */
+  /** 把新运镜写回某一镜：能定位到旧运镜就原地替换，否则按模板重拼（提示词已被手改过的情况）。
+   *  故事版重拼时用该镜已扩写/手改的故事段落，保证重排运镜不会丢故事。 */
   const applyMotion = (shot: BotShot, m: Motion): Partial<BotShot> => ({
     label: `镜${shot.n} · ${m.label}`,
     motion: m.text,
     motionLabel: m.label,
     prompt: shot.motion && shot.prompt.includes(shot.motion)
       ? shot.prompt.replace(shot.motion, m.text)
-      : fillTemplate(tpl, m, scene),
+      : story ? fillStoryTemplate(tpl, m, shot.story || '', scene) : fillTemplate(tpl, m, scene),
   });
 
   /** 重排全部运镜：只换景别/机位/运动，区间与种子不动，已生成的片段仍然有效 */
@@ -1735,14 +1856,20 @@ export function BotStageNode() {
     p[roles.crop] = { start_time: shot.start, end_time: shot.end };
     p[roles.res] = { aspect_ratio: aspect, megapixels: Number(mp) || 0.6, multiple: 32 };
     p[roles.seed] = { noise_seed: shot.seed };
-    p[roles.combine] = { filename_prefix: `botstage/S${shot.n}`, frame_rate: 24 };
-    if (roles.sched) p[roles.sched] = { steps: Math.max(1, Math.round(steps)) };
+    p[roles.combine] = { filename_prefix: `${story ? 'storystage' : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}/S${shot.n}`, frame_rate: 24 };
+    // Pika6 工作流的采样步数写死在 ManualSigmas 里（6 步），没有 steps 输入可改
+    if (roles.sched && !pika) p[roles.sched] = { steps: Math.max(1, Math.round(steps)) };
     return p;
   };
 
   const doStitch = async (list: BotShot[]) => {
     const clips = list.filter((s) => s.url).map((s) => s.url!);
     if (!clips.length || !assets.audio?.path) return;
+    // 有镜头没出片还硬合：拼接是按顺序顺次排的，缺一段后面所有画面都会提前，音轨立刻错位
+    const gaps = list.filter((s) => !s.url);
+    if (gaps.length) {
+      setNotice(`⚠ 还有 ${gaps.length} 镜没出片（镜${gaps.map((s) => s.n).join('、')}）：成片会短 ${gaps.reduce((a, s) => a + s.seconds, 0)} 秒，从缺口起音画错位`);
+    }
     setStitching(true);
     try {
       const r = await api.stitch({
@@ -1762,10 +1889,24 @@ export function BotStageNode() {
 
   /** 串行逐镜生成（ComfyUI 单队列，串行才不会互相抢显存），跑完按开关自动合成。
    *  只跑 indices 里没完成的镜头，因此「继续生成」天然不会重跑已完成的镜。
+   *  单镜失败会按「重试 retry 次 → 仍失败就跳过这一镜、继续下一镜」处理，
+   *  不让一镜的偶发报错（显存紧、服务端重启、轮询断线）把整条流水线拖死。
    *  force=true 时不做 runId 接续（单镜 ▶ 重跑：按当前参数重新提交）。 */
   const runShots = async (indices: number[], force = false) => {
     if (busy) return;
-    if (!assets.image?.path) { setError('缺少角色参考图'); return; }
+    if (duo && (!ref1 || !ref2)) {
+      setError(refLinked < 2
+        ? `双人版需要两个「👤 人物参考图」节点连进来（当前 ${refLinked} 个）：先连的算图1，后连的算图2`
+        : '人物参考图节点里还没上传图片：请给图1、图2各传一张');
+      return;
+    }
+    if ((pika || story) && !ref1) {
+      setError(refLinked < 1
+        ? `${story ? '故事画布' : 'Pika6 版'}需要把「👤 人物参考图」节点连到本节点（先连的算人物图）`
+        : '人物参考图节点里还没上传图片：点该节点里的上传框传一张');
+      return;
+    }
+    if (!duo && !pika && !story && !assets.image?.path) { setError('缺少角色参考图'); return; }
     if (!assets.audio?.path) { setError('缺少歌曲 MP3'); return; }
     if (!indices.length) { setError('先拆分镜'); return; }
     setBusy(true); setError(''); setNotice(''); cancelRef.current = false;
@@ -1784,31 +1925,113 @@ export function BotStageNode() {
       // 服务端重启后残留的 running 状态：超过 45 分钟视为失效，直接重跑
       if (r.status === 'running' && r.createdAt && Date.now() - r.createdAt > 45 * 60 * 1000) return 'lost';
       setOne(idx, { status: 'running', progress: r.progress || 0, error: undefined });
+      // 轮询偶尔读不到（8787 正在重启）不代表任务失败：连续 3 次失败才判失效
+      let miss = 0;
+      const deadline = Date.now() + 30 * 60 * 1000;
       for (let k = 0; k < 3200; k++) {
         if (cancelRef.current) throw new Error(STOP);
+        if (Date.now() > deadline) return 'lost';
         if (r.status === 'done') {
           const primary = r.result?.primary;
           if (!primary?.url) return 'lost';
           setOne(idx, {
             status: 'done', progress: 1, url: primary.url, name: primary.name,
-            elapsed: r.elapsed, runId: r.id, error: undefined,
+            elapsed: r.elapsed, runId: r.id, error: undefined, tries: 0,
           });
           persist({ shots: list });
           return 'done';
         }
         await sleep(1500);
-        try { r = await api.workflowRun(runId); } catch { return 'lost'; }
+        try { r = await api.workflowRun(runId); miss = 0; }
+        catch { if (++miss >= 3) return 'lost'; continue; }
         if (r.status === 'running') setOne(idx, { progress: r.progress || 0 });
         else if (r.status === 'error') return 'lost';
       }
       return 'lost';
     };
 
+    /** 提交一镜并轮询到出片（一次尝试）。失败就抛错，由外层决定重试还是跳过。
+     *  shot.tries 是「之前失败过几次」：重试时顺手换个种子（+101×次数），
+     *  避开「这个种子必然踩同一个坑」的情况，同时保持同一次尝试内可复现。 */
+    const runOnce = async (idx: number) => {
+      const shot = list[idx];
+      if (!shot) throw new Error('镜头不存在');
+      const tries = Number(shot.tries || 0);
+      const seed = shot.seed + tries * 101;
+      setOne(idx, {
+        status: 'running', progress: 0, error: undefined, url: undefined, name: undefined, runId: undefined,
+      });
+      persist({ shots: list });
+
+      // 双人版：本镜只让选中的人物出镜——把他/她的图作为主参考图注入 ref_image_0，
+      // 另一人的图不传，避免两个人同框/特征混合。单人版沿用素材区主图 + 可选补充图。
+      const mainImage = duo
+        ? (shot.person === 2 ? ref2 : ref1)
+        : (pika || story) ? ref1 : assets.image!.path;
+      const { runId } = await api.runWorkflow({
+        workflowId,
+        image: mainImage,
+        image2: duo ? null : (refImage2 || null),
+        audio: assets.audio!.path,
+        prompt: shot.prompt,
+        seed,
+        width: params.width,
+        height: params.height,
+        patch: patchFor(shot),
+        outputName: `${story ? 'storystage' : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}_S${shot.n}`,
+      });
+      // runId 立刻落盘：刷新/关页后还能靠它接回这一镜
+      setOne(idx, { runId });
+      persist({ shots: list });
+
+      let finished: WorkflowRun | null = null;
+      let miss = 0;
+      // 单镜兜底超时：最长 6 步 0.75MP 也就 4 分钟，超过 30 分钟基本是任务在服务端丢了，
+      // 与其一直挂着等，不如判失败走重试（重提一次通常就好了）
+      const deadline = Date.now() + 30 * 60 * 1000;
+      for (let k = 0; k < 3200; k++) {
+        if (cancelRef.current) throw new Error(STOP);
+        if (Date.now() > deadline) throw new Error(`镜${shot.n} 超过 30 分钟没跑完（任务可能已在服务端丢失）`);
+        await sleep(1500);
+        let r: WorkflowRun;
+        try { r = await api.workflowRun(runId); miss = 0; }
+        catch (e: any) {
+          // 8787 短暂抽风（重启 / 连接被重置）时任务其实还在跑：连续 3 次读不到才判失败
+          if (++miss >= 3) throw new Error(`读不到任务状态（连续 3 次）：${e?.message || '连接失败'}`);
+          continue;
+        }
+        if (r.status === 'running') {
+          list = list.map((s, i) => (i === idx ? { ...s, progress: r.progress || 0 } : s));
+          setShots(list);
+          continue;
+        }
+        if (r.status === 'error') throw new Error(r.error || `镜${shot.n} 生成失败`);
+        finished = r;
+        break;
+      }
+      if (!finished) throw new Error(`镜${shot.n} 超时未返回`);
+      const primary = finished.result?.primary;
+      if (!primary?.url) throw new Error(`镜${shot.n} 没有拿到视频输出`);
+      setOne(idx, {
+        status: 'done', progress: 1, tries: 0, error: undefined,
+        // 把这次真正出片的种子记下来：重试换过种子的话，再点 ▶ 也能重跑出同一条
+        seed,
+        url: primary.url, name: primary.name, elapsed: finished.elapsed, runId: finished.id,
+      });
+      persist({ shots: list });
+    };
+
+    const skippedN: number[] = [];
+    /** 连续被跳过的镜数：偶尔一镜踩坑是正常的，连着三镜全挂就说明是环境问题，别把整首歌都跳过 */
+    let consecSkip = 0;
     try {
       for (const idx of indices) {
         if (cancelRef.current) break;
         let shot = list[idx];
-        if (!shot || shot.status === 'done') continue;
+        // 单镜 ▶ 重跑（force=true）要按当前参数重新提交，已完成的镜也要重跑；
+        // 只有「继续生成」(force=false) 才跳过 done 镜。此前这里没判断 force，
+        // 导致点 ▶ 重跑已完成镜时直接 continue、根本不提交 ComfyUI，仍是旧文件。
+        if (!shot || (!force && shot.status === 'done')) continue;
 
         // 上次中断但服务端有对应 runId：先尝试接回（单镜重跑时跳过，按新参数重来）
         if (!force && shot.status === 'paused' && shot.runId) {
@@ -1820,51 +2043,55 @@ export function BotStageNode() {
           shot = list[idx];
         }
 
-        setOne(idx, { status: 'running', progress: 0, error: undefined, url: undefined, name: undefined });
-        persist({ shots: list });
-
-        const { runId } = await api.runWorkflow({
-          workflowId,
-          image: assets.image.path,
-          image2: refImage2 || null,
-          audio: assets.audio.path,
-          prompt: shot.prompt,
-          seed: shot.seed,
-          width: params.width,
-          height: params.height,
-          patch: patchFor(shot),
-          outputName: `botstage_S${shot.n}`,
-          veda,
-          vedaOptions: veda ? { sparsity: '32' } : null,
+        const maxTries = 1 + Math.max(0, Math.round(Number(retry) || 0));
+        const res = await runShotWithRetry({
+          retries: Number(retry) || 0,
+          attempt: async () => { await runOnce(idx); },
+          // 失败也可能只是本地轮询断了、服务端任务还在跑：先试着接回，能接回就不重提，省一次 GPU
+          recover: async () => {
+            const rid = list[idx]?.runId;
+            if (!rid) return false;
+            setAttaching(true);
+            try { return (await attachRun(idx, rid)) === 'done'; }
+            finally { setAttaching(false); }
+          },
+          onWillRetry: (attempt, msg) => {
+            // 记下尝试次数（runOnce 据此换种子），并把上次的失败原因挂在 running 状态上
+            setOne(idx, { status: 'running', progress: 0, error: msg, tries: attempt });
+            persist({ shots: list });
+          },
+          shouldStop: () => cancelRef.current,
         });
-        // runId 立刻落盘：刷新/关页后还能靠它接回这一镜
-        setOne(idx, { runId });
-        persist({ shots: list });
+        if (res.ok) { consecSkip = 0; continue; }
+        if (res.stopped) throw new Error(STOP);
+        const lastMsg = res.message;
 
-        let finished: WorkflowRun | null = null;
-        for (let k = 0; k < 3200; k++) {
-          if (cancelRef.current) throw new Error(STOP);
-          await sleep(1500);
-          const r = await api.workflowRun(runId);
-          if (r.status === 'running') {
-            list = list.map((s, i) => (i === idx ? { ...s, progress: r.progress || 0 } : s));
-            setShots(list);
-            continue;
-          }
-          if (r.status === 'error') throw new Error(r.error || `镜${shot.n} 生成失败`);
-          finished = r;
-          break;
-        }
-        if (!finished) throw new Error(`镜${shot.n} 超时未返回`);
-        const primary = finished.result?.primary;
-        if (!primary?.url) throw new Error(`镜${shot.n} 没有拿到视频输出`);
+        // 次数用尽：跳过这一镜继续下一镜，绝不让单镜卡死整条流水线
+        skippedN.push(shot.n);
+        consecSkip += 1;
         setOne(idx, {
-          status: 'done', progress: 1,
-          url: primary.url, name: primary.name, elapsed: finished.elapsed, runId: finished.id,
+          status: 'skipped', progress: 0,
+          tries: res.attempts,
+          error: maxTries > 1
+            ? `自动重试 ${maxTries - 1} 次仍失败，已跳过：${lastMsg}`
+            : `生成失败，已跳过：${lastMsg}`,
         });
         persist({ shots: list });
+        // 连着三镜都出不来，基本可以判定是 ComfyUI/服务端挂了，继续跳只会把整首歌都废掉
+        if (consecSkip >= 3) {
+          const nextN = list.slice(idx + 1).find((s) => s.status !== 'done')?.n;
+          throw new Error(`连续 ${consecSkip} 镜都失败，已叫停后面的生成（最后一镜报错：${lastMsg}）。`
+            + '这通常不是单镜问题，请检查 ComfyUI / 8787 服务'
+            + `${nextN ? `；修好后点「继续生成」从镜${nextN}接着跑` : ''}`);
+        }
       }
-      if (autoStitch && !cancelRef.current && list.length && list.every((s) => s.status === 'done')) {
+
+      const dn = list.filter((s) => s.status === 'done').length;
+      if (skippedN.length) {
+        // 跳过的镜会让后面所有画面往前挪，音轨立刻错位：只提示，不自动合成
+        setNotice(`镜${skippedN.join('、')} 连续失败已跳过 · 已完成 ${dn}/${list.length} 镜。`
+          + '点这几镜的 ▶ 单独重跑（或「继续生成」只补它们），补齐后再合成，否则成片音画会错位。');
+      } else if (autoStitch && !cancelRef.current && list.length && list.every((s) => s.status === 'done')) {
         await doStitch(list);
       }
     } catch (e: any) {
@@ -1889,14 +2116,16 @@ export function BotStageNode() {
 
   const stop = () => { cancelRef.current = true; };
   const readyToStitch = shots.length > 0 && shots.every((s) => s.status === 'done');
-  /** 还没收片的镜头（idle/error/paused），「继续生成」只跑这些 */
+  /** 还没收片的镜头（idle/error/paused/skipped），「继续生成」只跑这些 */
   const pendingIdx = shots.map((s, i) => (s.status === 'done' ? -1 : i)).filter((i) => i >= 0);
+  const skippedCount = shots.filter((s) => s.status === 'skipped').length;
   const nextPending = pendingIdx.length ? shots[pendingIdx[0]] : null;
   const outputUrl = result?.url ? mediaUrl(result.url) : '';
   // 实测标定（608×1056 / 192 帧）：8 步 257s、4 步 181s、4 步@0.45MP 124s
   // 固定开销（装载 + VAE 解码 + 封装）随像素线性，采样单步近似按像素^1.4 增长
   const px = Math.max(0.1, Number(mp) || 0.6) / 0.6;
-  const perShotSec = Math.round((8 + 80 * px) + Math.max(1, steps) * 23 * Math.pow(px, 1.4));
+  // Pika Flex 的 fl2va 模型比 turbo 链略快：6 步 0.6MP 实测 178s，按 0.79 折算
+  const perShotSec = Math.round(((8 + 80 * px) + Math.max(1, steps) * 23 * Math.pow(px, 1.4)) * (pika ? 0.79 : 1));
   const totalSec = shots.length * perShotSec;
   // 单位别搞混：这里算的是秒，显示时换算成小时/分钟
   const estLabel = totalSec >= 3600
@@ -1904,12 +2133,20 @@ export function BotStageNode() {
     : `${Math.max(1, Math.round(totalSec / 60))} 分钟`;
 
   return (
-    <NodeShell label={String(nodeData?.label || 'bot 导演台')} icon="🎬" accent="#a78bfa" width={430}>
+    <NodeShell
+      label={String(nodeData?.label || (story ? '📖 故事 bot 画布' : duo ? '👥 双人bot导演台' : pika ? '🎞 Pika6 bot 导演台' : 'bot 导演台'))}
+      icon={story ? '📖' : duo ? '👥' : pika ? '🎞' : '🎬'}
+      accent={story ? '#fbbf24' : duo ? '#f472b6' : pika ? '#38bdf8' : '#a78bfa'}
+      width={430}>
       <Handle type="target" position={Position.Left} id="in" />
       <Handle type="source" position={Position.Right} id="out" />
 
       <div className="muted tiny-text" style={{ marginBottom: 6 }}>
-        按 MP3 真实时长自动拆成多个分镜，逐镜跑 <b>{workflowId}</b>，最后拼成一条长视频
+        {story ? '写一段故事概要 → 拆镜时自动润色改写到每一镜 → 逐镜生成 '
+          : duo ? '两位人物交替出镜：逐镜指定图1/图2，按 MP3 时长拆镜，逐镜跑 '
+          : pika ? 'Pika H3 Flex 6 步（lcm + ManualSigmas，步数固定）：按 MP3 时长拆镜，逐镜跑 '
+          : '按 MP3 真实时长自动拆成多个分镜，逐镜跑 '}
+        <b>{workflowId}</b>，最后拼成一条长视频
       </div>
 
       <div className="bot-stat">
@@ -1930,21 +2167,41 @@ export function BotStageNode() {
           onChange={(e) => setCount(e.target.value)} /></label>
         <label title="ComfyUI 实际像素 = 比值 × 总像素；竖屏 0.6 约 608×1056">清晰度（MP）<input type="number" min={0.1} max={2} step={0.05} value={mp}
           onChange={(e) => setMp(Number(e.target.value))} /></label>
-        <label title="turbo LoRA 原生就是 4 步：4 步 ≈ 8 步一半耗时，画质差异很小">采样步数
-          <input type="number" min={1} max={20} step={1} value={steps}
-            onChange={(e) => setSteps(Number(e.target.value))} /></label>
+        {pika ? (
+          <label title="Pika Flex 的 6 步 sigmas 写死在工作流（ManualSigmas）里，不能改步数，只能调清晰度">采样步数
+            <input value="6 步（固定）" readOnly /></label>
+        ) : (
+          <label title="turbo LoRA 原生就是 4 步：4 步 ≈ 8 步一半耗时，画质差异很小">采样步数
+            <input type="number" min={1} max={20} step={1} value={steps}
+              onChange={(e) => setSteps(Number(e.target.value))} /></label>
+        )}
+        <label title="某一镜连续失败（显存不足、ComfyUI 重启、轮询断线等）时自动重试几次；仍失败就跳过这一镜、继续下一镜。0＝不重试，失败即跳过">
+          失败自动重试（次）
+          <input type="number" min={0} max={8} step={1} value={retry}
+            onChange={(e) => {
+              const v = Math.max(0, Math.min(8, Math.round(Number(e.target.value) || 0)));
+              setRetry(v); persist({ retry: v });
+            }} /></label>
       </div>
 
       <div className="bot-speeds">
         <span className="muted tiny-text">速度档</span>
-        {[
+        {(pika ? [
+          { label: '⚡ 极速', s: 6, m: 0.45, tip: '6 步 + 0.45MP，最快，远景/快剪够用' },
+          { label: '⚖ 均衡', s: 6, m: 0.6, tip: '6 步 + 0.6MP（默认），8 秒镜约 3 分钟' },
+          { label: '🎬 高质', s: 6, m: 0.75, tip: '6 步 + 0.75MP，细节更足、更慢' },
+        ] : [
           { label: '⚡ 极速', s: 4, m: 0.45, tip: '4 步 + 0.45MP，最快，远景/快剪够用' },
           { label: '⚖ 均衡', s: 4, m: 0.6, tip: '4 步 + 0.6MP（默认），≈ 8 步的一半耗时' },
           { label: '🎬 高质', s: 8, m: 0.6, tip: '8 步原设定，最慢' },
-        ].map((q) => (
+        ]).map((q) => (
           <button key={q.label} title={q.tip}
-            className={`bot-chip${steps === q.s && Math.abs(Number(mp) - q.m) < 0.01 ? ' on' : ''}`}
-            onClick={() => { setSteps(q.s); setMp(q.m); persist({ steps: q.s, megapixels: q.m }); }}>{q.label}</button>
+            className={`bot-chip${Math.abs(Number(mp) - q.m) < 0.01 && (pika || steps === q.s) ? ' on' : ''}`}
+            onClick={() => {
+              if (!pika) setSteps(q.s);
+              setMp(q.m);
+              persist(pika ? { megapixels: q.m } : { steps: q.s, megapixels: q.m });
+            }}>{q.label}</button>
         ))}
         <span className="muted tiny-text">≈ {Math.floor(perShotSec / 60)}分{perShotSec % 60}秒/镜</span>
       </div>
@@ -1969,25 +2226,67 @@ export function BotStageNode() {
         <span className="muted tiny-text" title="景别、机位、运动三项都在轮换，相邻两镜不会用同一个机位">共 {MOTION_COMBOS} 种机位组合</span>
       </div>
 
-      <label className="bot-check"
-        title="Veda 稀疏注意力：每镜提交时在 SageAttentionPatch 之后插一个 Veda 节点，不改工作流文件。768×1280 以上约 1.3–1.4× 提速；608 短镜头收益很小。需已安装 veda-sparse-attention">
-        <input type="checkbox" checked={veda}
-          onChange={(e) => { setVeda(e.target.checked); persist({ veda: e.target.checked }); }} />
-        ⚡ Veda 稀疏注意力{veda ? '（已启用）' : '（768+ 才划算）'}
-      </label>
-
-      {/* 第二张参考图：所有镜头共用，接到 ref_images.ref_image_1 */}
-      <div className="row gap8 mt8" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
-        <span className="muted tiny-text">参考图 2</span>
-        <button className="btn tiny" onClick={() => ref2Ref.current?.click()} disabled={refBusy}
-          title="可选：所有镜头共用第二张参考图（服装 / 场景），提示词里用 <Picture 2> 指代">
-          {refBusy ? '上传中…' : refImage2 ? '更换' : '＋ 加一张'}
-        </button>
-        {refImage2 && <button className="btn tiny" onClick={clearRef2}>清除</button>}
-        {refImage2 && <span className="muted tiny-text" title={refImage2}>{refImage2Name.slice(-18)}</span>}
-        <input ref={ref2Ref} type="file" accept="image/*" hidden
-          onChange={(e) => { pickRef2(e.target.files?.[0]); e.currentTarget.value = ''; }} />
-      </div>
+      {pika ? (
+        /* Pika6 版：人物图来自上游「👤 人物参考图」节点（取先连的那一个） */
+        <>
+          <div className="duo-refs mt8">
+            <div className="duo-ref" style={{ maxWidth: 160 }}>
+              <div className="duo-ref-pic">
+                {ref1
+                  ? <img src={mediaUrl(ref1)} alt="人物参考图" title={ref1Name} />
+                  : <span className="duo-ref-empty">未连接</span>}
+              </div>
+              <div className="duo-ref-cap">
+                <b>人物</b>
+                <span title={ref1Name}>{ref1 ? ref1Name.slice(-14) : '—'}</span>
+              </div>
+            </div>
+          </div>
+          <div className="muted tiny-text mt4">
+            {ref1 ? '人物参考图就绪' : `把「👤 人物参考图」节点连到本节点（已连 ${refLinked} 个）`}
+          </div>
+        </>
+      ) : duo ? (
+        /* 双人版：人物图来自上游「👤 人物参考图」节点，按连线顺序 = 图1 / 图2 */
+        <>
+          <div className="duo-refs mt8">
+            {[{ slot: 1, img: ref1, name: ref1Name }, { slot: 2, img: ref2, name: ref2Name }].map((r) => (
+              <div className="duo-ref" key={r.slot}>
+                <div className="duo-ref-pic">
+                  {r.img
+                    ? <img src={mediaUrl(r.img)} alt={`图${r.slot}`} title={r.name} />
+                    : <span className="duo-ref-empty">未连接</span>}
+                </div>
+                <div className="duo-ref-cap">
+                  <b>图{r.slot}</b>
+                  <span title={r.name}>{r.img ? r.name.slice(-12) : '—'}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="row gap8 mt8" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <button className="btn tiny" disabled={!ref1 && !ref2}
+              title="连线顺序反了就点这里对调图1 / 图2"
+              onClick={() => persist({ duoSwap: !duoSwap })}>⇄ 交换图1/图2</button>
+            <span className="muted tiny-text">
+              {ref1 && ref2 ? '两图就绪 · 拆镜后每镜可切换人物' : `已连 ${refLinked}/2 个「👤 人物参考图」节点`}
+            </span>
+          </div>
+        </>
+      ) : (
+        /* 单人版：第二张参考图，所有镜头共用，接到 ref_images.ref_image_1 */
+        <div className="row gap8 mt8" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          <span className="muted tiny-text">参考图 2</span>
+          <button className="btn tiny" onClick={() => ref2Ref.current?.click()} disabled={refBusy}
+            title="可选：所有镜头共用第二张参考图（服装 / 场景），提示词里用 <Picture 2> 指代">
+            {refBusy ? '上传中…' : refImage2 ? '更换' : '＋ 加一张'}
+          </button>
+          {refImage2 && <button className="btn tiny" onClick={clearRef2}>清除</button>}
+          {refImage2 && <span className="muted tiny-text" title={refImage2}>{refImage2Name.slice(-18)}</span>}
+          <input ref={ref2Ref} type="file" accept="image/*" hidden
+            onChange={(e) => { pickRef2(e.target.files?.[0]); e.currentTarget.value = ''; }} />
+        </div>
+      )}
 
       <label className="bot-line">画面比例
         <select value={aspect} onChange={(e) => setAspect(e.target.value)}>
@@ -1998,21 +2297,43 @@ export function BotStageNode() {
         </select>
       </label>
 
-      <div className="scene-presets mt8">
+      {story && (
+        <>
+          <label className="bot-line" title="写一小段故事就行，拆镜时会自动润色扩写到足够每一镜的长度；每镜故事还能单独手改">
+            <b>故事概要</b>（拆镜时润色改写到每一镜）
+            <textarea rows={5} value={synopsis} placeholder="例：深夜，一名旅人独自走在雨后的旧街。他在老店门前停下，推开那扇门，与多年未见的老友重逢。"
+              onChange={(e) => { setSynopsis(e.target.value); persist({ synopsis: e.target.value }); }} />
+          </label>
+          <div className="muted tiny-text mt4">
+            {shots.length
+              ? `已扩写成 ${shots.length} 镜故事；展开任意一镜可看该镜文字并单独改写`
+              : synopsis.trim() ? `概要 ${synopsis.trim().length} 字 → 拆镜后自动扩写到每镜一段` : '先写故事，再按 MP3 拆镜'}
+          </div>
+        </>
+      )}
+
+      {!story && <div className="scene-presets mt8">
         <span className="muted tiny-text">场景预设</span>
         <button className="bot-chip" title="每次随机抽一个场景" onClick={() => { const v = pickRandomScene(); setScene(v); persist({ scene: v }); }}>🎲 随机</button>
         {SCENE_PRESETS.map((p) => (
           <button key={p.id} className={`bot-chip${matchScenePreset(scene)?.id === p.id ? ' on' : ''}`}
             title={p.desc} onClick={() => { setScene(p.desc); persist({ scene: p.desc }); }}>{p.name}</button>
         ))}
-      </div>
-      <label className="bot-line" title="可用占位符：{motion} 整套运镜 / {scene} 当前场景 / {size} 景别 / {angle} 机位 / {move} 镜头运动。想完全自己写机位就只留 {size} 和 {angle}">
-        提示词模板（<code>{'{scene}'}</code> 场景、<code>{'{motion}'}</code> 整套运镜，也可拆用 <code>{'{size}'}</code> <code>{'{angle}'}</code> <code>{'{move}'}</code>）
+      </div>}
+      <label className="bot-line" title={story
+        ? '故事版占位符：{story} 本镜扩写后的故事段落 / {motion} 整套运镜 / {size} 景别 / {angle} 机位 / {move} 镜头运动'
+        : '可用占位符：{motion} 整套运镜 / {scene} 当前场景 / {size} 景别 / {angle} 机位 / {move} 镜头运动。想完全自己写机位就只留 {size} 和 {angle}'}>
+        {story ? (
+          <>提示词模板（<code>{'{story}'}</code> 本镜故事、<code>{'{motion}'}</code> 整套运镜，也可拆用 <code>{'{size}'}</code> <code>{'{angle}'}</code> <code>{'{move}'}</code>）</>
+        ) : (
+          <>提示词模板（<code>{'{scene}'}</code> 场景、<code>{'{motion}'}</code> 整套运镜，也可拆用 <code>{'{size}'}</code> <code>{'{angle}'}</code> <code>{'{move}'}</code>）</>
+        )}
         <textarea rows={3} value={tpl} onChange={(e) => setTpl(e.target.value)} />
       </label>
 
       <div className="row gap8 mt8" style={{ flexWrap: 'wrap' }}>
-        <button className="btn" onClick={split} disabled={!audioDur || busy}>🧩 按 MP3 拆分镜</button>
+        <button className="btn" onClick={split} disabled={!audioDur || busy}>
+          {story ? '🧩 拆镜并改写故事' : '🧩 按 MP3 拆分镜'}</button>
         {shots.length > 0 && (
           <button className="btn" onClick={rerollMotions} disabled={busy}
             title="保留每镜的区间与种子，只重新分配景别/机位/运动；已生成的片段不会失效，可只重跑不喜欢的镜">🎲 重排运镜</button>
@@ -2037,8 +2358,28 @@ export function BotStageNode() {
                 <button className="bot-mini" title="只重跑这一镜（用当前参数重新提交，不接续上次的任务）"
                   disabled={busy} onClick={() => runShots([i], true)}>▶</button>
               </div>
+              {duo && (
+                <div className="bot-shot-meta">
+                  <span className="muted tiny-text">本镜人物</span>
+                  <button className={`bot-chip${(s.person || 1) === 1 ? ' on' : ''}`}
+                    disabled={busy} title="本镜用人物图 1 出镜"
+                    onClick={() => updateAt(i, { person: 1 })}>👤 图1</button>
+                  <button className={`bot-chip${s.person === 2 ? ' on' : ''}`}
+                    disabled={busy} title="本镜用人物图 2 出镜"
+                    onClick={() => updateAt(i, { person: 2 })}>👤 图2</button>
+                  <span className="muted tiny-text">切换后点该镜 ▶ 重跑生效</span>
+                </div>
+              )}
               {s.status === 'running' && (
-                <div className="bot-bar"><i style={{ width: `${Math.round((s.progress || 0) * 100)}%` }} /></div>
+                <>
+                  <div className="bot-bar"><i style={{ width: `${Math.round((s.progress || 0) * 100)}%` }} /></div>
+                  {!!s.tries && (
+                    <div className="bot-shot-meta warn">
+                      ↻ 已尝试 {s.tries} 次 · 自动重试中（最多 {retry} 次，超了就跳过这一镜）
+                      {s.error ? ` · 上次：${s.error}` : ''}
+                    </div>
+                  )}
+                </>
               )}
               {s.status === 'paused' && (
                 <div className="bot-shot-meta">
@@ -2052,8 +2393,27 @@ export function BotStageNode() {
                 </div>
               )}
               {s.status === 'error' && <div className="bot-shot-meta err">{s.error}</div>}
+              {s.status === 'skipped' && (
+                <div className="bot-shot-meta err">
+                  ⏭ {s.error} · 点这一镜的 ▶ 单独重跑，或点「继续生成」只补这几镜
+                </div>
+              )}
               {open === i && (
                 <>
+                  {story && (
+                    <label className="bot-line" title="这一镜由故事概要润色扩写而来；改这里只影响本镜，重排运镜也不会覆盖">
+                      <span className="muted tiny-text">本镜故事（可单独改写）</span>
+                      <textarea className="bot-shot-prompt" rows={3} value={s.story || ''}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          // 提示词里能定位到旧故事就原地替换，定位不到就只存故事（生成时用 prompt）
+                          const oldStory = s.story || '';
+                          const prompt = oldStory && s.prompt.includes(oldStory)
+                            ? s.prompt.replace(oldStory, v) : s.prompt;
+                          updateAt(i, { story: v, prompt });
+                        }} />
+                    </label>
+                  )}
                   <div className="bot-shot-motion">
                     <span className="muted tiny-text">运镜</span>
                     <span className="bot-motion-name">{s.motionLabel || s.motion || '—'}</span>
@@ -2074,11 +2434,11 @@ export function BotStageNode() {
           onClick={() => runShots(pendingIdx)}
           disabled={busy || !shots.length || readyToStitch}>
           {busy
-            ? (attaching ? '↻ 接续上次的镜头…' : `生成中 ${doneCount}/${shots.length}…`)
+            ? (attaching ? '↻ 接续上次的镜头…' : `生成中 ${doneCount}/${shots.length}…${skippedCount ? ` · 已跳过 ${skippedCount}` : ''}`)
             : !shots.length ? '先拆分镜'
               : readyToStitch ? '全部镜头已生成'
                 : doneCount > 0
-                  ? `⏵ 继续生成（剩 ${pendingIdx.length} 镜${nextPending ? ` · 从镜${nextPending.n}` : ''}）`
+                  ? `⏵ 继续生成（剩 ${pendingIdx.length} 镜${skippedCount ? ` · 含跳过 ${skippedCount}` : ''}${nextPending ? ` · 从镜${nextPending.n}` : ''}）`
                   : `▶ 逐镜生成 ${shots.length} 镜`}
         </button>
         {busy && <button className="btn" onClick={stop}>⏹ 停止</button>}
@@ -2086,7 +2446,13 @@ export function BotStageNode() {
 
       {shots.length > 0 && !readyToStitch && doneCount > 0 && (
         <div className="muted tiny-text mt8">
-          断点续跑：已完成的 {doneCount} 镜不会重跑；中断/失败的镜会从原任务接回，接不回来才重新生成。
+          断点续跑：已完成的 {doneCount} 镜不会重跑；中断/失败的镜先尝试接回原任务，接不回来才重新生成。
+        </div>
+      )}
+      {shots.length > 0 && (
+        <div className="muted tiny-text mt4">
+          健壮性：单镜失败会退避 {retry ? `自动重试 ${retry} 次` : '不重试'}（换种子重提），仍失败就跳过这一镜继续下一镜；
+          跳过的镜补齐后再合成，避免成片音画错位。
         </div>
       )}
       {notice && <div className="bot-notice">{notice}</div>}
@@ -2122,6 +2488,15 @@ export function BotStageNode() {
     </NodeShell>
   );
 }
+
+/** 单人版（原 bot 导演台）*/
+export const BotStageNode = () => <BotStageNodeInner duo={false} />;
+/** 双人版：两张人物图交替出镜，逐镜可切换人物 */
+export const DuoStageNode = () => <BotStageNodeInner duo />;
+/** Pika6 版：Pika H3 Flex fl2va + lcm + 6 步 ManualSigmas（步数固定，只调分辨率） */
+export const PikaStageNode = () => <BotStageNodeInner pika />;
+/** 故事版：输入故事概要，拆镜时润色扩写到每镜，再逐镜生成（复用 Pika6 6 步工作流） */
+export const StoryStageNode = () => <BotStageNodeInner story />;
 
 export function StitchNode() {
   const nodeId = useNodeId();
@@ -2255,6 +2630,7 @@ export function StitchNode() {
 
 export const nodeTypes = {
   image: ImageNode,
+  refimage: RefImageNode,
   audio: AudioNode,
   lyrics: LyricsNode,
   analyze: AnalyzeNode,
@@ -2265,6 +2641,9 @@ export const nodeTypes = {
   workflow: WorkflowNode,
   stitch: StitchNode,
   botstage: BotStageNode,
+  duostage: DuoStageNode,
+  pikastage: PikaStageNode,
+  storystage: StoryStageNode,
 };
 
 // Keep a tiny helper used by the App for the timeline strip.

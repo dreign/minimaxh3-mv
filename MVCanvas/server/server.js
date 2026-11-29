@@ -189,7 +189,6 @@ async function api(req, res, url) {
         prompt: b.prompt || '', seed: Number(b.seed),
         width: Number(b.width) || 0, height: Number(b.height) || 0,
         patch: b.patch || null, outputName: b.outputName || '',
-        veda: !!b.veda, vedaOptions: b.vedaOptions || null,
       });
       return ok(res, { runId });
     } catch (e) { return fail(res, e.message); }
@@ -234,6 +233,9 @@ async function api(req, res, url) {
       presets.storyboardFlow({ workspace: WORKSPACE }),
       presets.botMvCanvas({ workspace: WORKSPACE }),
       presets.botMvAuto({ workspace: WORKSPACE }),
+      presets.botDuo({ workspace: WORKSPACE }),
+      presets.botPika6({ workspace: WORKSPACE }),
+      presets.storyBot({ workspace: WORKSPACE }),
     ];
     return ok(res, { presets: list.map((one) => ({ id: one.id, name: one.name, note: one.note, missing: one.missing })) });
   }
@@ -244,6 +246,9 @@ async function api(req, res, url) {
     if (id === 'storyboard') return ok(res, presets.storyboardFlow({ workspace: WORKSPACE }));
     if (id === 'bot-mv') return ok(res, presets.botMvCanvas({ workspace: WORKSPACE }));
     if (id === 'bot-mv-auto') return ok(res, presets.botMvAuto({ workspace: WORKSPACE }));
+    if (id === 'bot-duo') return ok(res, presets.botDuo({ workspace: WORKSPACE }));
+    if (id === 'bot-pika6') return ok(res, presets.botPika6({ workspace: WORKSPACE }));
+    if (id === 'story-bot') return ok(res, presets.storyBot({ workspace: WORKSPACE }));
     return fail(res, '预设不存在', 404);
   }
 

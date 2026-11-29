@@ -7,19 +7,19 @@ const path = require('node:path');
 const SHOTS = [
   {
     n: 1, label: '镜1 · 中景推近', start: '1:28', end: '1:36', seed: 2026112501, prefix: 'mvbot/S1',
-    prompt: '图1中的人物，半身中景正面朝向镜头开口吟唱，口型与音频严格同步，眼神平静而专注，镜头从半身缓慢推近到胸口以上，背景灯笼暖光轻微虚化，电影级柔光，浅景深，稳定运镜，无字幕无水印',
+    prompt: '图1中的人物，半身中景正面朝向镜头开口吟唱，随音乐自然开口演唱，口型贴合唱词，眼神平静而专注，镜头从半身缓慢推近到胸口以上，背景灯笼暖光轻微虚化，电影级柔光，浅景深，稳定运镜，画面纯净无多余元素',
   },
   {
     n: 2, label: '镜2 · 近景特写', start: '1:36', end: '1:44', seed: 2026112502, prefix: 'mvbot/S2',
-    prompt: '图1中人物的近景特写，脸部占画面主要位置，轻声吟唱，口型与音频严格同步，睫毛轻颤、呼吸感明显，侧逆光从右后方勾出碎发轮廓，背景深青色完全虚化，镜头极缓慢向右平移，电影级浅景深，无字幕无水印',
+    prompt: '图1中人物的近景特写，脸部占据画面主要位置，轻声吟唱，随音乐自然开口演唱，口型贴合唱词，睫毛轻颤、呼吸感明显，侧逆光从右后方勾出碎发轮廓，背景深青色完全虚化，镜头极缓慢向右平移，电影级浅景深，画面纯净无多余元素',
   },
   {
     n: 3, label: '镜3 · 侧光爆发', start: '1:44', end: '1:52', seed: 2026112503, prefix: 'mvbot/S3',
-    prompt: '图1中的人物，三四侧机位，戏腔高音爆发，口型与音频严格同步，眉头微蹙情绪强烈，夜风吹起衣袂与碎发，暖黄顶光与冷青环境光形成强对比，镜头轻微手持晃动，电影级质感，无字幕无水印',
+    prompt: '图1中的人物，三四侧机位，戏腔高音爆发，随音乐自然开口演唱，口型贴合唱词，眉头微蹙情绪强烈，夜风吹起衣袂与碎发，暖黄顶光与冷青环境光形成强对比，镜头轻微手持晃动，电影级质感，画面纯净无多余元素',
   },
   {
     n: 4, label: '镜4 · 拉远全景', start: '1:52', end: '2:00', seed: 2026112504, prefix: 'mvbot/S4',
-    prompt: '图1中的人物站在古建长廊下，镜头从近景缓缓拉远成全景，人物面向镜头持续吟唱，口型与音频严格同步，身后灯笼成排向远处延伸，花瓣在空气中飘落，冷暖光交织，电影级大景深，无字幕无水印',
+    prompt: '图1中的人物站在古建长廊下，镜头从近景缓缓拉远成全景，人物面向镜头持续吟唱，随音乐自然开口演唱，口型贴合唱词，身后灯笼成排向远处延伸，花瓣在空气中飘落，冷暖光交织，电影级大景深，画面纯净无多余元素',
   },
 ];
 
@@ -178,6 +178,191 @@ function botMvAuto({ workspace, workflowId = 'Minimax+H3+bot' }) {
   };
 }
 
+/** 双人bot导演台画布：和 bot 导演台一样按 MP3 拆镜，但节点自带两张人物图，逐镜交替出镜 */
+function botDuo({ workspace, workflowId = 'Minimax+H3+bot' }) {
+  const assetsDir = path.join(workspace, 'assets');
+  const audio = firstFile(assetsDir, (f) => /\.mp3$/i.test(f));
+  const node = (id, kind, label, x, y, data = {}) => ({ id, type: kind, position: { x, y }, data: { kind, label, ...data } });
+
+  const nodes = [
+    node('duo-ref1', 'refimage', '👤 人物图 1', -380, -60),
+    node('duo-ref2', 'refimage', '👤 人物图 2', -380, 250),
+    node('duo-audio', 'audio', '① 歌曲 MP3', 0, 80),
+    node('duo-stage', 'duostage', '👥 双人bot导演台', 360, 80, {
+      workflowId,
+      audioStart: '0:00',
+      shotSeconds: 8,
+      shotCount: '',
+      megapixels: 0.6,
+      steps: 4,
+      aspect: '9:16 (Portrait Widescreen)',
+      baseSeed: 2026112601,
+      autoStitch: true,
+      title: '',
+      fade: 0.6,
+      outputName: '双人botMV_长视频',
+      shots: [],
+    }),
+    node('duo-stitch', 'stitch', '⑩ 拼接成片（可选）', 900, 80, {
+      start: '0:00', title: '', fade: 0.6, outputName: '双人botMV_长视频_拼接',
+    }),
+  ];
+  const edges = [
+    // 连线顺序决定编号：先连的 ref1 = 图1，后连的 ref2 = 图2
+    { id: 'e-duo-ref1', source: 'duo-ref1', sourceHandle: 'out', target: 'duo-stage', targetHandle: 'in', animated: true, style: { stroke: '#f9a8d4' } },
+    { id: 'e-duo-ref2', source: 'duo-ref2', sourceHandle: 'out', target: 'duo-stage', targetHandle: 'in', animated: true, style: { stroke: '#f9a8d4' } },
+    { id: 'e-duo-aud', source: 'duo-audio', sourceHandle: 'out', target: 'duo-stage', targetHandle: 'in', animated: true, style: { stroke: '#60a5fa' } },
+    { id: 'e-duo-out', source: 'duo-stage', sourceHandle: 'out', target: 'duo-stitch', targetHandle: 'in', animated: true, style: { stroke: '#f472b6' } },
+  ];
+  const missing = [];
+  if (!audio) missing.push('歌曲 MP3（workspace/assets）');
+
+  return {
+    id: 'bot-duo',
+    name: '👥 双人bot导演台 · 两人物交替出镜',
+    note: '两个「👤 人物图 1 / 2」节点各传一张人物照并连到导演台（先连=图1），点「按 MP3 拆分镜」后默认镜1/3/5 用图1、镜2/4/6 用图2；每镜都能手动切换人物，改完点该镜 ▶ 重跑即可。逐镜跑完自动拼成一条长视频。',
+    workflowId,
+    nodes,
+    edges,
+    shots: [],
+    assets: {
+      image: null,
+      audio: audio ? { name: path.basename(audio), path: audio, url: assetUrl(audio, 'assets') } : null,
+      lyrics: null,
+    },
+    params: {
+      width: 608, height: 1056, fps: 24, turbo: true, steps: 4,
+      seed: 2026112601, useLyrics: false, burnSubs: false, duration: 0,
+      scene: '',
+    },
+    missing,
+  };
+}
+
+/** Pika H3 Flex 6 步版 bot 导演台：工作流 H3_Preview_PikaFlex_6step 的模型链
+ *  （fl2va int8 + Pika Flex fl2va LoRA + lcm + 6 步 ManualSigmas），
+ *  叠加 bot 的音频驱动结构（ReferenceToVideo + AudioDrive + AudioCrop）。
+ *  步数固定 6，前端只调分辨率/清晰度。 */
+function botPika6({ workspace, workflowId = 'Minimax+H3+bot+Pika6' }) {
+  const assetsDir = path.join(workspace, 'assets');
+  const audio = firstFile(assetsDir, (f) => /\.(mp3|m4a|wav)$/i.test(f));
+  const node = (id, kind, label, x, y, data = {}) => ({ id, type: kind, position: { x, y }, data: { kind, label, ...data } });
+
+  const nodes = [
+    node('pika-ref', 'refimage', '👤 人物参考图', -380, 80),
+    node('pika-audio', 'audio', '① 歌曲 MP3', 0, 80),
+    node('pika-stage', 'pikastage', '🎞 Pika6 bot 导演台', 360, 80, {
+      workflowId,
+      audioStart: '0:00',
+      shotSeconds: 8,
+      shotCount: '',
+      megapixels: 0.6,
+      steps: 6,
+      aspect: '9:16 (Portrait Widescreen)',
+      baseSeed: 2026112901,
+      autoStitch: true,
+      title: '',
+      fade: 0.6,
+      outputName: 'Pika6botMV_长视频',
+      shots: [],
+    }),
+    node('pika-stitch', 'stitch', '⑩ 拼接成片（可选）', 900, 80, {
+      start: '0:00', title: '', fade: 0.6, outputName: 'Pika6botMV_长视频_拼接',
+    }),
+  ];
+  const edges = [
+    { id: 'e-pika-ref', source: 'pika-ref', sourceHandle: 'out', target: 'pika-stage', targetHandle: 'in', animated: true, style: { stroke: '#f9a8d4' } },
+    { id: 'e-pika-aud', source: 'pika-audio', sourceHandle: 'out', target: 'pika-stage', targetHandle: 'in', animated: true, style: { stroke: '#60a5fa' } },
+    { id: 'e-pika-out', source: 'pika-stage', sourceHandle: 'out', target: 'pika-stitch', targetHandle: 'in', animated: true, style: { stroke: '#38bdf8' } },
+  ];
+  const missing = [];
+  if (!audio) missing.push('歌曲 MP3（workspace/assets）');
+
+  return {
+    id: 'bot-pika6',
+    name: '🎞 Pika6 bot 导演台 · Pika H3 Flex 6 步',
+    note: '在「👤 人物参考图」节点里传一张人物照（已连到导演台），按 MP3 拆分镜后逐镜生成。工作流取自 H3_Preview_PikaFlex_6step 的模型链（fl2va int8 + Pika Flex LoRA + lcm + 6 步 ManualSigmas），保留音频驱动口型。步数固定 6，只能调清晰度（MP）；产物前缀 pikastage，8 秒镜约 3 分钟。',
+    workflowId,
+    nodes,
+    edges,
+    shots: [],
+    assets: {
+      image: null,
+      audio: audio ? { name: path.basename(audio), path: audio, url: assetUrl(audio, 'assets') } : null,
+      lyrics: null,
+    },
+    params: {
+      width: 608, height: 1056, fps: 24, turbo: true, steps: 6,
+      seed: 2026112901, useLyrics: false, burnSubs: false, duration: 0,
+      scene: '',
+    },
+    missing,
+  };
+}
+
+/** 故事 bot 画布：基于 Pika6 bot 导演台，输入故事概要 → 拆镜时润色扩写到每一镜 → 逐镜生成视频。
+ *  节点结构与 botPika6 同构（人物参考图 → 故事导演台 → 拼接），差别只在导演台类型与
+ *  data.synopsis（默认给一段可直接改写的示例故事）。扩写逻辑在前端 src/story.ts。 */
+function storyBot({ workspace, workflowId = 'Minimax+H3+bot+Pika6' }) {
+  const assetsDir = path.join(workspace, 'assets');
+  const audio = firstFile(assetsDir, (f) => /\.(mp3|m4a|wav)$/i.test(f));
+  const node = (id, kind, label, x, y, data = {}) => ({ id, type: kind, position: { x, y }, data: { kind, label, ...data } });
+
+  const sampleStory = '深夜，一名旅人独自走在雨后的旧街。街灯昏黄，影子被拉得很长。他在一家老店门前停下脚步，抬头望见窗里透出的暖光。犹豫片刻，他轻轻推开那扇门。店里的人抬起头，两人目光相遇，都愣住了。多年未见的老友，终于在这一刻重逢。';
+
+  const nodes = [
+    node('story-ref', 'refimage', '👤 人物参考图', -380, 80),
+    node('story-audio', 'audio', '① 歌曲 MP3', 0, 80),
+    node('story-stage', 'storystage', '📖 故事 bot 画布', 360, 80, {
+      workflowId,
+      synopsis: sampleStory,
+      audioStart: '0:00',
+      shotSeconds: 8,
+      shotCount: '',
+      megapixels: 0.6,
+      steps: 6,
+      aspect: '9:16 (Portrait Widescreen)',
+      baseSeed: 2026112901,
+      autoStitch: true,
+      title: '',
+      fade: 0.6,
+      outputName: 'StoryBotMV_长视频',
+      shots: [],
+    }),
+    node('story-stitch', 'stitch', '⑩ 拼接成片（可选）', 900, 80, {
+      start: '0:00', title: '', fade: 0.6, outputName: 'StoryBotMV_长视频_拼接',
+    }),
+  ];
+  const edges = [
+    { id: 'e-story-ref', source: 'story-ref', sourceHandle: 'out', target: 'story-stage', targetHandle: 'in', animated: true, style: { stroke: '#f9a8d4' } },
+    { id: 'e-story-aud', source: 'story-audio', sourceHandle: 'out', target: 'story-stage', targetHandle: 'in', animated: true, style: { stroke: '#60a5fa' } },
+    { id: 'e-story-out', source: 'story-stage', sourceHandle: 'out', target: 'story-stitch', targetHandle: 'in', animated: true, style: { stroke: '#fbbf24' } },
+  ];
+  const missing = [];
+  if (!audio) missing.push('歌曲 MP3（workspace/assets）');
+
+  return {
+    id: 'story-bot',
+    name: '📖 故事 bot 画布 · 故事概要扩写到每镜',
+    note: '在「👤 人物参考图」节点传一张人物照，在故事画布里写一段故事概要。按 MP3 拆镜时，概要会被润色扩写到足够每一镜的长度（每镜一段故事、可单独改写），再逐镜生成视频并拼接。复用 Pika6 的 6 步工作流与音频驱动口型；产物前缀 storystage。',
+    workflowId,
+    nodes,
+    edges,
+    shots: [],
+    assets: {
+      image: null,
+      audio: audio ? { name: path.basename(audio), path: audio, url: assetUrl(audio, 'assets') } : null,
+      lyrics: null,
+    },
+    params: {
+      width: 608, height: 1056, fps: 24, turbo: true, steps: 6,
+      seed: 2026112901, useLyrics: false, burnSubs: false, duration: 0,
+      scene: '',
+    },
+    missing,
+  };
+}
+
 /** 默认分镜台流程画布：①参考图 ②MP3 ③歌词 → ④节拍分析 → ⑤分镜台 → ⑥首帧图 → ⑦H3 逐镜 → ⑧合成
  *  与默认初始画布同构，区别是素材已经绑好、参数按工作区常见值收口，载入即可点「分析」开跑 */
 function storyboardFlow({ workspace }) {
@@ -240,4 +425,4 @@ function storyboardFlow({ workspace }) {
   };
 }
 
-module.exports = { botMvCanvas, botMvAuto, storyboardFlow, SHOTS };
+module.exports = { botMvCanvas, botMvAuto, botDuo, botPika6, storyBot, storyboardFlow, SHOTS };
