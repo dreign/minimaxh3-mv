@@ -6,7 +6,7 @@ import type { Shot, WorkflowNodeInfo, WorkflowParam, WorkflowRun } from '../type
 import { SCENE_PRESETS, matchScenePreset, pickRandomScene } from '../scenes';
 import {
   buildMotions, fillTemplate, DEFAULT_BOT_PROMPT, upgradeSingClause,
-  MOTION_STYLES, MOTION_ENERGY, MOTION_COMBOS,
+  MOTION_STYLES, MOTION_ENERGY, MOTION_COMBOS, STYLE_SIZES,
   type Motion, type MotionStyle,
 } from '../motion';
 import {
@@ -1657,7 +1657,10 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
     // 老画布里保存的旧默认提示词也一起改掉，免得「重新载入画布」后又写回人物服装/俯仰运镜
     const oldPrompt = nodeData?.prompt;
     if (typeof oldPrompt === 'string') {
-      const cleaned = stripTextHallucination(stripVerticalMotion(stripOldWardrobe(oldPrompt)));
+      let cleaned = stripTextHallucination(stripVerticalMotion(stripOldWardrobe(oldPrompt)));
+      // 故事画布：把旧尾句（「融入画面」=虚化）和写死的「浅景深」一起升级成新模板，
+      // 并存回节点，避免下次载入又用旧文案
+      if (story) cleaned = upgradeStoryTemplate(cleaned);
       if (cleaned !== oldPrompt) persist({ prompt: cleaned });
     }
     let next = shots;
@@ -1977,7 +1980,7 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
         seed,
         width: params.width,
         height: params.height,
-        patch: patchFor(shot),
+        patch: patchFor({ ...shot, seed }),
         outputName: `${story ? 'storystage' : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}_S${shot.n}`,
       });
       // runId 立刻落盘：刷新/关页后还能靠它接回这一镜
@@ -2214,6 +2217,17 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
             onClick={() => { setMotionStyle(q.id); persist({ motionStyle: q.id }); }}>{q.label}</button>
         ))}
         {shots.length > 0 && <span className="muted tiny-text">改后点 🎲 生效</span>}
+        {(() => {
+          const pool = STYLE_SIZES[motionStyle] || [];
+          const wide = pool.filter((n) => /^(大)?全景$/.test(n)).length;
+          if (!pool.length) return null;
+          return (
+            <span className="muted tiny-text"
+              title={`本档景别池：${pool.join(' / ')}（同一景别写得越多出现越频繁）`}>
+              景别池 {wide}/{pool.length} 是全景
+            </span>
+          );
+        })()}
       </div>
 
       <div className="bot-speeds">

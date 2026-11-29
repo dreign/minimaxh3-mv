@@ -10,9 +10,8 @@
  * 同一个 seed 拆出来的故事每次都一样，便于复现与断点续跑。
  *
  * 写作约束沿用 motion.ts：不出现「字幕/水印/入画/角度」等会把文字画到画面上的词，
- * 不用性别代词与固定服装，人物一律由参考图决定。配角只用「虚化人影/模糊轮廓」，
- * 不给面部与服装细节，避免和参考图人物特征混合。
- */
+ * 不用性别代词与固定服装，人物一律由参考图决定。配角写成「具体在哪、在做什么」，
+ * 但不给面部细节，避免和参考图人物特征混合。 */
 
 import { fillTemplate, motionRand, upgradeSingClause, SING_CORE, type Motion } from './motion';
 
@@ -121,14 +120,18 @@ const WIDE_ACTIONS = [
   '沿着街道慢慢向前走',
 ];
 
-/** 配角/路人：只用虚化人影，不给面部与服装细节，避免与参考图人物特征混合 */
+/** 配角/路人：写「具体在做什么、站在哪」，让画面里真的有人。
+ *  旧版写「虚化的人影」「看不清面目的身影」，模型就照字面把配角糊掉/省掉——
+ *  这正是「配角补了却还是只有主角」的原因。配角仍不给面部细节，避免和参考图人物特征混合。 */
 const EXTRA_DETAILS = [
-  '背景里有虚化的人影缓缓走过',
-  '远处站着一个模糊的身影',
-  '柜台后有个轮廓在轻轻晃动',
-  '街对面的人影静静停着',
-  '门边有个看不清面目的身影',
-  '人群从身后远远经过',
+  '画面左侧有两个挑担的行人慢慢走过',
+  '身后几步远站着一个撑伞的路人',
+  '店门口坐着一位歇脚的客人',
+  '街对面有三五个人聚在灯下',
+  '廊柱旁站着一个等候的身影，衣角被风掀起',
+  '一群行人从身后缓缓经过，身影清晰可辨',
+  '摊位后有个掌柜正低头收拾东西',
+  '不远处有个孩子小跑着穿过街道',
 ];
 
 /** 判断是不是特写/近景——这类景别只放近身背景与道具，不放远景人群 */
@@ -310,21 +313,25 @@ export function expandStory(summary: string, n: number, seed: number, sizes: str
  *  「画面主体始终是图1中的人物」用来压住故事里提到的配角（如八戒），否则模型会改画配角、参考图人物丢失。 */
 const SING_CLAUSE = `${SING_CORE}画面主体始终是图1中的人物，`;
 
-/** 故事画布默认提示词：{story} 是本镜扩写后的故事段落。
+/** 故事画布默认提示词：{story} 是本镜扩写后的故事段落，{dof} 按景别换成浅/深景深。
  *  顺序固定为：人物 → 演唱 → 构图三件套 {motion} → 故事。
  *  视频模型对提示词开头权重最高，景别或演唱排在一长串场景/道具/动作描述之后会被淹没，
  *  导致「全景/中景」看似没生效、人物闭着嘴不动。
- *  尾句用正向的「背景与道具自然融入画面」，不再用「画面纯净无多余元素」压制场景。 */
+ *  尾句改成「建筑、街道与附近的行人都清晰可辨」——旧版写「背景、道具与远处的人影自然融入画面」，
+ *  模型把「融入」理解成虚化，背景直接糊没，这也是「环境背景没了」的直接原因。 */
 export const DEFAULT_STORY_PROMPT =
   '图1中的人物（严格保持参考图的脸型、眉形、眼睛、鼻梁与唇形不变），'
   + SING_CLAUSE
-  + '{motion}，{story}，背景、道具与远处的人影自然融入画面，故事感强，电影级柔光，浅景深，镜内一个连续长镜头不切换，构图完整';
+  + '{motion}，{story}，背景里的建筑、街道与附近的行人都清晰可辨，环境与人物同等重要，故事感强，电影级柔光，{dof}，镜内一个连续长镜头不切换，构图完整';
 
-/** 旧故事模板升级：①去掉压制背景的旧尾句；②把构图 {motion} 提到 {story} 之前；③补上前置的演唱指令 */
+/** 旧故事模板升级：①去掉压制背景的旧尾句；②把构图 {motion} 提到 {story} 之前；
+ *  ③补上前置的演唱指令；④浅景深改成按景别决定的 {dof}。 */
 export function upgradeStoryTemplate(tpl: string): string {
-  let out = tpl.includes('画面纯净无多余元素')
-    ? tpl.replace('画面纯净无多余元素', '背景、道具与远处的人影自然融入画面，故事感强，构图完整')
-    : tpl;
+  let out = tpl
+    .replace('背景、道具与远处的人影自然融入画面', '背景里的建筑、街道与附近的行人都清晰可辨，环境与人物同等重要')
+    .replace('画面纯净无多余元素', '背景里的建筑、街道与附近的行人都清晰可辨，故事感强，构图完整')
+    // 景深写死在模板里会让远景也虚化，改成占位符由景别决定
+    .replace(/，?\s*浅景深(?=，|$)/g, '，{dof}');
   // 景别前置：旧模板是「{story}，{motion}」，景别会被长故事描述淹没，交换两者位置
   if (out.includes('{story}') && out.includes('{motion}') && out.indexOf('{story}') < out.indexOf('{motion}')) {
     out = out.replace('{story}', '\u0000').replace('{motion}', '{story}').replace('\u0000', '{motion}');
@@ -341,14 +348,26 @@ function ensureSingClause(tpl: string): string {
   return upgradeSingClause(tpl, '画面主体始终是图1中的人物');
 }
 
+/** 故事里提到别的角色（猴子/八戒/师父…）时补一句主体锁定：
+ *  模型会照着文字把人画成孙悟空/猪八戒，把参考图人物整个顶掉（实测出现过）。 */
+const OTHER_ROLE = /猴|僧|妖|佛|仙|师父|师兄|八戒|悟空|大圣|道人|书生|太子|将军/;
+
 export function fillStoryTemplate(tpl: string, m: Motion, story: string, scene = ''): string {
   const wide = /^(大)?全景/.test(m.size);
+  const close = /特写|近景/.test(m.size);
   let t = ensureSingClause(tpl);
   if (wide) {
-    // ① 五官看不清，别强求脸型细节，否则模型会把人物拉大；② 浅景深是近景语言，全景要深景深
+    // 五官看不清，别强求脸型细节，否则模型会把人物拉大来满足这条约束；远景改为保持服装与整体造型
     t = t.replace(/严格保持参考图的脸型、眉形、眼睛、鼻梁与唇形不变/g, '严格保持参考图的服装、发型与整体造型')
-      .replace(/浅景深/g, '深景深，人物与背景都清晰');
+      // 「嘴巴随歌词明显开合」在远景里是要不来的细节，留着会逼模型把人物放大；改成远处可见的演唱
+      .replace('正在张嘴唱歌，嘴巴随歌词明显开合', '正在画面远处开口唱歌，仍能看出在唱');
   }
-  const withStory = t.includes('{story}') ? t.replace(/\{story\}/g, story) : `${story}，${t}`;
-  return fillTemplate(withStory, m, scene);
+  // 景深跟着景别走：只有特写/近景才虚化背景，中景以上都要能看见环境
+  const dof = close ? '浅景深，背景虚化成柔和的光斑' : '深景深，人物与背景都清晰';
+  const storyText = story && OTHER_ROLE.test(story)
+    ? `${story}，画面里始终是图1中的人物，不要换成别的角色`
+    : story;
+  const withStory = t.includes('{story}') ? t.replace(/\{story\}/g, storyText) : `${storyText}，${t}`;
+  const withDof = withStory.includes('{dof}') ? withStory.replace(/\{dof\}/g, dof) : `${withStory}，${dof}`;
+  return fillTemplate(withDof, m, scene);
 }

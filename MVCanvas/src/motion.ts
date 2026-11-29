@@ -21,8 +21,8 @@ export type Piece = {
 
 export const MOTION_STYLES: { id: MotionStyle; label: string; tip: string }[] = [
   { id: 'mix', label: '🎲 混搭', tip: '景别、机位、运动全维度混排，长片最不容易看出套路' },
-  { id: 'story', label: '🎞 叙事', tip: '中近景为主，缓推缓移跟随人物，最稳、最少崩坏' },
-  { id: 'emotion', label: '💧 情绪', tip: '特写与浅景深为主，微动配缓推，适合戏腔、抒情段落' },
+  { id: 'story', label: '🎞 叙事', tip: '中近景为主，每 4~5 镜夹一个全景交代环境，缓推缓移跟随人物' },
+  { id: 'emotion', label: '💧 情绪', tip: '特写与浅景深为主，偶尔一个中全景交代处境，适合戏腔、抒情段落' },
   { id: 'stage', label: '🏛 舞台', tip: '全景与环绕为主，交代环境与身段，适合副歌' },
 ];
 
@@ -35,16 +35,28 @@ export const MOTION_ENERGY: { v: 0 | 1 | 2; label: string; tip: string }[] = [
 /** 景别：越靠前越近，tags 表示适合哪些风格 */
 // 注意：H3 会把提示词里偏"文字性"的描述（如"入画""四十五度"）当成要画在屏幕上的字，
 // 实测出现"半景以上入画""45天"这类伪字幕。景别/机位一律用取景范围的自然语言，不带数字与"入画"。
+// 景别文案自带「人物占多大、环境占多少」，因为参考图构图先验很强：棚拍/半身参考图会一路把镜头拉近，
+// 只有把占比和环境写死，远景才立得住。
 export const MOTION_SIZE: Piece[] = [
   { name: '大特写', text: '大特写，从额头到下巴的整张脸占满画面，眼睛与嘴部都完整在画面内', tags: ['emotion'] },
-  { name: '面部特写', text: '面部特写，脸部占满画面大部分区域', tags: ['emotion'] },
-  { name: '近景', text: '近景，取景从头顶到锁骨，画面只有人物上半身', tags: ['emotion', 'story'] },
-  { name: '半身中景', text: '半身中景，取景到胸口以上', tags: ['story', 'emotion'] },
-  { name: '中景', text: '中景，取景到腰线以上，留出手臂动作', tags: ['story', 'stage'] },
-  { name: '中全景', text: '中全景，取景到膝盖以上，人物与周边环境各占画面一半', tags: ['story', 'stage'] },
-  { name: '全景', text: '全景，人物全身完整入镜，头顶与脚下都留出空间', tags: ['stage'] },
-  { name: '大全景', text: '大全景，人物在画面中只占很小一部分，环境与空间占绝大部分', tags: ['stage'] },
+  { name: '面部特写', text: '面部特写，脸部占满画面大部分区域，背景只剩柔和的光斑', tags: ['emotion'] },
+  { name: '近景', text: '近景，取景从头顶到锁骨，人物上半身占满画面，身后仍能看出所处的环境', tags: ['emotion', 'story'] },
+  { name: '半身中景', text: '半身中景，取景到胸口以上，人物身后露出一段清晰的环境', tags: ['story', 'emotion'] },
+  { name: '中景', text: '中景，取景到腰线以上，留出手臂动作，人物身后是完整的一段街道与建筑', tags: ['story', 'stage'] },
+  { name: '中全景', text: '中全景，取景到膝盖以上，人物与周边环境各占画面一半，街道、店铺与行人都清晰可见', tags: ['story', 'stage'] },
+  { name: '全景', text: '全景，人物全身完整入镜，头顶与脚下都留出空间，人物高度约占画面一半，上方是成片的屋顶、街道与天空', tags: ['stage'] },
+  { name: '大全景', text: '大全景，人物只占画面高度的一小截，镜头在很远处，画面绝大部分是建筑群、街道与天空', tags: ['stage'] },
 ];
+
+/** 各风格的景别池：同一项写得越多，出现得越频繁。
+ *  关键：叙事/情绪也必须能出全景——否则「交代环境」的镜头永远不会被分配出来，
+ *  整片只剩中景，背景被虚化、人物顶满画面（实测 15 镜里 0 个全景就是这么来的）。 */
+export const STYLE_SIZES: Record<MotionStyle, string[]> = {
+  mix: ['大特写', '面部特写', '近景', '半身中景', '中景', '中全景', '全景', '大全景'],
+  story: ['近景', '近景', '半身中景', '半身中景', '中景', '中景', '中全景', '全景', '大全景'],
+  emotion: ['大特写', '大特写', '面部特写', '面部特写', '近景', '近景', '半身中景', '中全景'],
+  stage: ['近景', '中景', '中全景', '中全景', '全景', '全景', '大全景'],
+};
 
 /** 机位：视角与高度，本身不产生运动。只用水平方向的平视/侧拍，不用俯仰与贴地机位 */
 export const MOTION_ANGLE: Piece[] = [
@@ -59,16 +71,17 @@ export const MOTION_ANGLE: Piece[] = [
 /** 运动：镜头本身的动作，lv 决定需要多大幅度（0 稳 / 1 中 / 2 大）。不用上下垂直运动 */
 export const MOTION_MOVE: Piece[] = [
   { name: '静止微浮', text: '镜头几乎不动，只有极轻微的呼吸式浮动', lv: 0 },
-  { name: '缓推', text: '镜头极缓慢地向前推近，取景逐渐收紧', lv: 0 },
+  // 推近类运动只配中近景：大全景里再推近，景别会被拉回中景，等于白写「大全景」
+  { name: '缓推', text: '镜头极缓慢地向前推近，取景逐渐收紧', lv: 0, sizeBand: [0, 6] },
   { name: '缓拉', text: '镜头缓慢向后拉远，逐渐带出更多环境', lv: 0 },
   { name: '缓横移', text: '镜头以很慢的速度水平横移', lv: 0 },
   { name: '缓左移', text: '镜头极缓慢向左平移，人物逐渐偏到画面右侧', lv: 0 },
-  { name: '焦点呼吸', text: '机位固定不动，只有焦点在人物与背景之间极轻微地呼吸', lv: 0 },
+  { name: '焦点呼吸', text: '机位固定不动，只有焦点在人物与背景之间极轻微地呼吸', lv: 0, sizeBand: [0, 6] },
   { name: '极缓变焦', text: '镜头极缓慢地变焦拉远，环境比重逐渐增加', lv: 0 },
   { name: '缓摇', text: '镜头缓慢摇过一段环境后停在人物身上', lv: 1, tags: ['story', 'stage'] },
   { name: '弧线环绕', text: '镜头沿弧线缓缓绕人物移动，背景产生视差', lv: 1, tags: ['story', 'stage', 'emotion'] },
-  { name: '跟随', text: '镜头跟随人物的重心起落轻微起伏，始终锁住面部', lv: 1, tags: ['story', 'emotion'] },
-  { name: '变焦压缩', text: '镜头缓慢变焦推近，背景被压缩得更紧', lv: 1, tags: ['emotion', 'story'] },
+  { name: '跟随', text: '镜头跟随人物的重心起落轻微起伏，始终锁住面部', lv: 1, tags: ['story', 'emotion'], sizeBand: [0, 5] },
+  { name: '变焦压缩', text: '镜头缓慢变焦推近，背景被压缩得更紧', lv: 1, tags: ['emotion', 'story'], sizeBand: [0, 5] },
   { name: '手持轻晃', text: '手持拍摄，画面带自然的轻微晃动与呼吸感', lv: 2, tags: ['emotion', 'stage'] },
   { name: '快推', text: '镜头快速推近到面部，情绪骤然收紧', lv: 2, tags: ['emotion'], sizeBand: [0, 4] },
   { name: '半圈环绕', text: '镜头围绕人物走半圈，光影从脸的一侧滑到另一侧', lv: 2, tags: ['stage', 'emotion'], sizeBand: [1, 7] },
@@ -93,16 +106,19 @@ export function shuffle<T>(arr: T[], rand: () => number): T[] {
   return a;
 }
 
-/** 洗牌成一条长度 n 的序列，且相邻两项不重名（避免连续两镜同一机位） */
+/** 洗牌成一条长度 n 的序列，且相邻两项不重名（避免连续两镜同一机位）。
+ *  池子里带权重重复（同一个景别写两次）时，袋内也可能出现相邻同名，这里一并换开。 */
 export function seqNoRepeat<T extends { name: string }>(pool: T[], n: number, rand: () => number): T[] {
   if (!pool.length) throw new Error('运镜池为空');
   const out: T[] = [];
   while (out.length < n) {
     const bag = shuffle(pool, rand);
-    const last = out[out.length - 1]?.name;
-    if (last && bag.length > 1 && bag[0].name === last) {
-      const j = bag.findIndex((x) => x.name !== last);
-      if (j > 0) [bag[0], bag[j]] = [bag[j], bag[0]];
+    for (let i = 0; i < bag.length; i++) {
+      const prev = i === 0 ? out[out.length - 1]?.name : bag[i - 1].name;
+      if (prev && bag[i].name === prev) {
+        const j = bag.findIndex((x, k) => k > i && x.name !== prev);
+        if (j > i) [bag[i], bag[j]] = [bag[j], bag[i]];
+      }
     }
     out.push(...bag);
   }
@@ -124,10 +140,11 @@ export function buildMotions(n: number, opt: { style: MotionStyle; energy: 0 | 1
   const randS = motionRand(base);
   const randA = motionRand(base + 9973);
   const randM = motionRand(base + 19937);
-  // 景别是风格的核心，必须严格按风格走
-  const sizes = seqNoRepeat(
-    MOTION_SIZE.filter((p) => motionAllowed(p, opt.style, opt.energy)), n, randS,
-  );
+  // 景别是风格的核心：按风格的景别池（带权重）洗牌，而不是「风格过滤后的全池等概率」。
+  // 老做法里叙事/情绪风格的池子没有全景，导致整片 0 个环境镜，全是中近景。
+  const names = STYLE_SIZES[opt.style] || MOTION_SIZE.map((p) => p.name);
+  const bag = names.map((nm) => MOTION_SIZE.find((p) => p.name === nm)).filter(Boolean) as Piece[];
+  const sizes = seqNoRepeat(bag.length ? bag : MOTION_SIZE, n, randS);
   // 机位与运动只在「风格过滤后还剩得够多」时收窄；否则宁可放宽到全池，
   // 也不要在 38 镜的长片里三四个机位来回撞（长片最容易被看出来的就是机位循环）
   const pool = (all: Piece[]) => {
