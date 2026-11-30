@@ -1645,6 +1645,15 @@ type BotShot = {
   tries?: number;
   /** 双人版：本镜选用的人物（1=图1，2=图2）。单人版忽略 */
   person?: 1 | 2;
+  /** 本镜绑定的人物参考图：拆镜时从画布素材自动快照，可逐镜手动更换；空＝运行时回退到画布当前素材 */
+  refImage?: string;
+  refImageName?: string;
+  /** 本镜的补充人物图（单人版第二张参考图）；双人版不用 */
+  refImage2?: string;
+  refImage2Name?: string;
+  /** 本镜绑定的音频：拆镜时从画布 MP3 自动快照，可逐镜手动更换；空＝运行时回退到画布当前 MP3 */
+  audio?: string;
+  audioName?: string;
   /** 故事版：本镜扩写后的故事段落（展示 + 手改） */
   story?: string;
 };
@@ -1744,6 +1753,17 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
   const [refImage2Name, setRefImage2Name] = useState(nodeData?.refImage2Name || '');
   const [refBusy, setRefBusy] = useState(false);
   const ref2Ref = useRef<HTMLInputElement>(null);
+  /** 逐镜素材替换：记录「哪一镜 / 哪种素材」正在选文件，文件框放在列表末尾复用一个即可。
+   *  ref 同步存、state 只用来刷新 accept，避免点「换音频」时 accept 还是上一次的图片类型。 */
+  const [assetPick, setAssetPick] = useState<{ i: number; kind: 'image' | 'audio' } | null>(null);
+  const assetPickRef = useRef<{ i: number; kind: 'image' | 'audio' } | null>(null);
+  const assetRef = useRef<HTMLInputElement>(null);
+  const openAssetPick = (i: number, kind: 'image' | 'audio') => {
+    const pick = { i, kind };
+    assetPickRef.current = pick;
+    setAssetPick(pick);
+    window.setTimeout(() => assetRef.current?.click(), 0);
+  };
   /** 双人版 / Pika6 版：人物图来自上游「👤 人物参考图」节点，按连线顺序编号（先连=图1）。
    *  nodeData.duoSwap 可把两图对调（仅双人版生效）；老画布里内嵌上传的 refImage1/refImage2 继续兼容。 */
   const orderedRefs = (() => {
@@ -1876,6 +1896,25 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
     ? Math.min(remainAll, Math.round(useNum)) : remainAll;
   const doneCount = shots.filter((s) => s.status === 'done').length;
 
+  /** 把画布上当前素材快照进一镜，实现「素材和分镜自动绑定」。
+   *  拆镜时写入：每张图/每段音频各自记住自己那一版，之后换上游素材也不会改掉已拆的镜，
+   *  保证重跑可复现。空字符串＝当时还没传该素材，运行时回退到画布当前素材（先拆后传也能用）。
+   *  双人版 refImage/refImage2 分别是图1/图2，person 字段只决定谁出镜，换人不丢素材。 */
+  const snapshotShotAssets = (): Partial<BotShot> => {
+    const primary = duo || pika || story ? ref1 : (assets.image?.path || '');
+    const primaryName = duo || pika || story ? ref1Name : (assets.image?.name || '');
+    const second = duo ? ref2 : (refImage2 || '');
+    const secondName = duo ? ref2Name : (refImage2Name || '');
+    return {
+      refImage: primary,
+      refImageName: primaryName,
+      refImage2: second,
+      refImage2Name: secondName,
+      audio: assets.audio?.path || '',
+      audioName: assets.audio?.name || '',
+    };
+  };
+
   /** 按 MP3 时长拆分镜：整数秒 + 运镜轮换 + 逐镜独立种子。
    *  故事版：先把故事概要润色扩写到 n 段，逐镜用 {story} 拼进提示词。 */
   const split = () => {
@@ -1914,6 +1953,8 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
         status: 'idle',
         person,
         story: beatText,
+        // 素材自动绑定：拆镜那一刻的图与音频写进每一镜，后续可逐镜手改
+        ...snapshotShotAssets(),
       });
       cur += len;
     }
@@ -1933,6 +1974,28 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
 
   const updateAt = (idx: number, patch: Partial<BotShot>) =>
     setShots((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
+
+  /** 给某一镜换素材：只改这一镜的绑定快照，其它镜与画布素材都不动。
+   *  换完把该镜状态清空（重跑标记）：点 ▶ 直接用新素材重新提交。 */
+  const onSwapAsset = async (file?: File) => {
+    const pick = assetPickRef.current;
+    assetPickRef.current = null;
+    setAssetPick(null);
+    if (!file || !pick) return;
+    try {
+      const a = await api.upload(pick.kind, file);
+      const patch: Partial<BotShot> = pick.kind === 'image'
+        ? { refImage: a.path, refImageName: file.name }
+        : { audio: a.path, audioName: file.name };
+      updateAt(pick.i, { ...patch, status: 'idle', url: undefined, name: undefined, runId: undefined, error: undefined });
+    } catch (e: any) { setError(`更换素材失败：${e.message}`); }
+  };
+  const clearShotAsset = (i: number, kind: 'image' | 'audio') => {
+    // 清除＝回退到画布当前素材（拆镜前的默认行为）
+    updateAt(i, kind === 'image'
+      ? { refImage: '', refImageName: '' }
+      : { audio: '', audioName: '' });
+  };
 
   /** 把新运镜写回某一镜：能定位到旧运镜就原地替换，否则按模板重拼（提示词已被手改过的情况）。
    *  故事版重拼时用该镜已扩写/手改的故事段落，保证重排运镜不会丢故事。 */
@@ -2019,19 +2082,21 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
    *  force=true 时不做 runId 接续（单镜 ▶ 重跑：按当前参数重新提交）。 */
   const runShots = async (indices: number[], force = false) => {
     if (busy) return;
-    if (duo && (!ref1 || !ref2)) {
-      setError(refLinked < 2
+    // 素材检查以「本镜绑定优先、画布素材兜底」为准：逐镜换过图的旧画布不因为上游图被清掉就跑不了
+    const missIdx: number | undefined = indices.find((idx) => {
+      const shot = shots[idx];
+      if (!shot) return false;
+      if (duo) return !(shot.refImage || ref1) || !(shot.refImage2 || ref2);
+      if (pika || story) return !(shot.refImage || ref1);
+      return !(shot.refImage || assets.image?.path);
+    });
+    if (missIdx !== undefined) {
+      const shot = shots[missIdx];
+      setError(duo && !(shot?.refImage2 || ref2) && refLinked < 2
         ? `双人版需要两个「👤 人物参考图」节点连进来（当前 ${refLinked} 个）：先连的算图1，后连的算图2`
-        : '人物参考图节点里还没上传图片：请给图1、图2各传一张');
+        : `镜${(shot?.n ?? missIdx + 1)}缺少人物参考图：上传素材，或在该镜展开区手动指定`);
       return;
     }
-    if ((pika || story) && !ref1) {
-      setError(refLinked < 1
-        ? `${story ? '故事画布' : 'Pika6 版'}需要把「👤 人物参考图」节点连到本节点（先连的算人物图）`
-        : '人物参考图节点里还没上传图片：点该节点里的上传框传一张');
-      return;
-    }
-    if (!duo && !pika && !story && !assets.image?.path) { setError('缺少角色参考图'); return; }
     if (!assets.audio?.path) { setError('缺少歌曲 MP3'); return; }
     if (!indices.length) { setError('先拆分镜'); return; }
     setBusy(true); setError(''); setNotice(''); cancelRef.current = false;
@@ -2088,16 +2153,23 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
       });
       persist({ shots: list });
 
-      // 双人版：本镜只让选中的人物出镜——把他/她的图作为主参考图注入 ref_image_0，
-      // 另一人的图不传，避免两个人同框/特征混合。单人版沿用素材区主图 + 可选补充图。
+      // 双人版：本镜只让选中的人物出镜——把他/她的图作主参考图注入 ref_image_0，另一人不传。
+      // 单人/Pika/故事版：主图＝人物参考图（旧单人画布回退到素材区图）。
+      // 素材取自该镜自己的绑定快照（拆镜时自动写入、之后可逐镜更换）；空值回退到画布当前素材，
+      // 这样「先拆镜、后传素材」的旧画布也不会突然跑不了。
+      const shotImage1 = shot.refImage || ref1;
+      const shotImage2 = shot.refImage2 || ref2;
       const mainImage = duo
-        ? (shot.person === 2 ? ref2 : ref1)
-        : (pika || story) ? ref1 : assets.image!.path;
+        ? (shot.person === 2 ? shotImage2 : shotImage1)
+        : ((pika || story) ? shotImage1 : (shot.refImage || assets.image!.path));
+      const extraImage = duo ? null : ((shot.refImage2 || refImage2) || null);
+      const shotAudio = shot.audio || assets.audio!.path;
+      if (!mainImage) throw new Error(`镜${shot.n} 没有人物参考图：给上游「👤 人物参考图」传图，或在本镜展开区手动指定`);
       const { runId } = await api.runWorkflow({
         workflowId,
         image: mainImage,
-        image2: duo ? null : (refImage2 || null),
-        audio: assets.audio!.path,
+        image2: extraImage,
+        audio: shotAudio,
         prompt: shot.prompt,
         seed,
         width: params.width,
@@ -2555,6 +2627,23 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
               )}
               {open === i && (
                 <>
+                  <div className="bot-shot-assets" title="拆镜时自动把画布上的素材快照进每一镜；这里换图/换音频只影响本镜，点该镜 ▶ 即用新素材重跑">
+                    <div className="muted tiny-text">本镜素材（自动绑定，可单独改）</div>
+                    <div className="bot-shot-meta">
+                      <span title={s.refImage || ''}>👤 {s.refImageName || (s.refImage ? '已绑定人物图' : '跟随画布')}</span>
+                      <button className="bot-mini" disabled={busy} title="只给本镜换人物图"
+                        onClick={() => openAssetPick(i, 'image')}>换图</button>
+                      {!!s.refImage && <button className="bot-mini" disabled={busy} title="清除本镜绑定，回退到画布当前人物图"
+                        onClick={() => clearShotAsset(i, 'image')}>跟随画布</button>}
+                    </div>
+                    <div className="bot-shot-meta">
+                      <span title={s.audio || ''}>♪ {s.audioName || (s.audio ? '已绑定音频' : '跟随画布 MP3')}</span>
+                      <button className="bot-mini" disabled={busy} title="只给本镜换音频（截取区间仍是本镜的时间段）"
+                        onClick={() => openAssetPick(i, 'audio')}>换音频</button>
+                      {!!s.audio && <button className="bot-mini" disabled={busy} title="清除本镜绑定，回退到画布当前 MP3"
+                        onClick={() => clearShotAsset(i, 'audio')}>跟随画布</button>}
+                    </div>
+                  </div>
                   {story && (
                     <label className="bot-line" title="这一镜由故事概要润色扩写而来；改这里只影响本镜，重排运镜也不会覆盖">
                       <span className="muted tiny-text">本镜故事（可单独改写）</span>
@@ -2581,6 +2670,9 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
               )}
             </div>
           ))}
+          <input ref={assetRef} type="file" hidden
+            accept={assetPick?.kind === 'audio' ? 'audio/mpeg,audio/mp4,audio/wav,.mp3,.m4a,.wav' : 'image/*'}
+            onChange={(e) => { onSwapAsset(e.target.files?.[0]); e.currentTarget.value = ''; }} />
         </div>
       )}
 

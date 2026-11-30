@@ -392,6 +392,13 @@ textarea.wf-input { resize: vertical; line-height: 1.35; }
 .bot-shot-meta.err { color: #dc2626; }
 .bot-shot-meta.warn { color: #c2410c; }
 .bot-shot-meta a { color: #2563eb; }
+.bot-shot-assets {
+  margin-top: 5px; padding: 4px 6px; border: 1px dashed #c7d2fe;
+  border-radius: 5px; background: #f8faff;
+}
+.bot-shot-assets .bot-shot-meta span:first-child {
+  max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .bot-shot-prompt { width: 100%; resize: vertical; font-size: 11px; margin-top: 5px; }
 .bot-shot-motion {
   display: flex; align-items: center; gap: 6px; margin-top: 5px;
