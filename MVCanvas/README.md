@@ -117,9 +117,9 @@ npm start
 - 参数按常规档：864×480 / 24fps / 20 步 / `duration=0`（整首）/ `maxShots=24`；勾 Turbo 自动转 4 步。
 - 和 `bot-mv`、`bot-mv-auto` 平级：这套走分镜台逐镜编辑，那两套走 `Minimax+H3+bot` 数字人口播。
 
-### ⑩ 拼接成片 + 一键生成 bot MV 画布
+### ⑩ 拼接成片 + bot MV 画布（按钮已移除）
 
-顶部工具栏的 **🎬 bot MV 画布** 会用 `GET /api/presets/bot-mv` 拉一套现成流程并替换当前画布（会先弹确认）：
+**🎬 bot MV 画布**按钮已从工具栏移除；`GET /api/presets/bot-mv` 预设与已保存的画布仍保留，下面是它的结构说明：
 
 | 节点 | 内容 |
 |---|---|
@@ -186,9 +186,16 @@ npm start
 
 **实现位置**：`src/nodes/index.tsx` 的 `BotStageNodeInner({ duo, pika })` + 导出（`BotStageNode` / `DuoStageNode` / `PikaStageNode`）、`nodeTypes.duostage` / `nodeTypes.pikastage`；`src/store.ts` 的 `NodeKind`；`src/App.tsx` 的节点菜单/预设按钮/配色；`server/presets.cjs` 的 `botDuo()` / `botPika6()` + `server/server.js` 预设路由。
 
-### 📖 故事 bot 画布（`GET /api/presets/story-bot`）
+### 📖 故事画布（两个独立版本：`story-pika` / `story-pi`）
 
-工具栏 **📖 故事 bot 画布** 载入「👤 人物参考图 + 歌曲 MP3 → 📖 故事画布 → 拼接」，基于 Pika6 导演台复制而来（第四个 `BotStageNodeInner` 变体，`story` 开关，工作流同为 `Minimax+H3+bot+Pika6`）。差别是不手写每镜提示词，而是**写一段故事概要，拆镜时自动润色扩写到每一镜**。
+工具栏 **📖 故事 Pika 画布**（`GET /api/presets/story-pika`）和 **⚡ 故事 pi 画布**（`GET /api/presets/story-pi`）各载入一条「👤 人物参考图 + 歌曲 MP3 → 故事画布 → 拼接」。两者都是 `BotStageNodeInner({ story, storyChain })` 的变体，共用同一套故事扩写逻辑，但**各自锁死模型链、节点类型与产物前缀，不再需要在节点里切换/回滚**：
+
+| 画布预设 | 节点 `type` | 工作流 | 默认步数 | ComfyUI 前缀 | 服务端产物 | 实测 |
+|---|---|---|---|---|---|---|
+| `story-pika` | `storypikastage` | `Minimax+H3+bot+Pika6` | 6（ManualSigmas 写死） | `storypika/S<n>` | `storypika_S<n>_*.mp4` | 约 178s/镜 |
+| `story-pi` | `storypistage` | `Minimax+H3+bot+piH3-DWD2` | 2（pi-Flow + DWD Decode） | `storypi/S<n>` | `storypi_S<n>_*.mp4` | 196s/镜 |
+
+旧入口 `GET /api/presets/story-bot` 仍可用（落到 pi 版）；老画布里的 `storystage` 节点照旧渲染，保留模型链下拉。两条画布都**不手写每镜提示词，而是写一段故事概要，拆镜时自动润色扩写到每一镜**。
 
 | 项目 | 说明 |
 |---|---|
@@ -200,10 +207,25 @@ npm start
 | 景别与参考图 | 实测：**参考图的构图决定成片构图**。同一段「全景」提示词，大头特写参考图出半身近景，全身立绘参考图出完整全身+街道全景（4 步 turbo 与 Pika6 表现一致，不是 Pika6 特有）。要拍全景多的片子，参考图用全身图（人物占画面 70–90%）；只要中近景用大头照 |
 | 单镜改写 | 展开某镜 →「本镜故事（可单独改写）」框改文字，只影响本镜；提示词里的旧故事片段会原地替换。改后点该镜 ▶ 重跑即可 |
 | 重排运镜 | 🎲 只换景别/机位/运动，`applyMotion` 用 `shot.story` 重拼提示词，不会覆盖故事 |
-| 产物 | ComfyUI `storystage/S<n>` → 服务端 `storystage_S<n>_*.mp4`，与 Pika6、4 步 turbo 版都分开 |
+| 产物 | 按画布取 `storypika/S<n>` 或 `storypi/S<n>` → 服务端 `storypika_S<n>_*.mp4` / `storypi_S<n>_*.mp4`；旧 `storystage` 产物仍可读取，三者与 Pika6 导演台、4 步 turbo 版都分开 |
 | 其余 | 参考图取上游 `refimage`（先连那张）、音频驱动、断点续跑、自动拼接、时间轴镜像等全部沿用单人/Pika6 导演台 |
 
-**实现位置**：`src/story.ts`（`splitStoryUnits` / `expandStory` / `fillStoryTemplate` / `DEFAULT_STORY_PROMPT`）；`src/nodes/index.tsx` 的 `BotStageNodeInner({ story })` + `StoryStageNode` + 故事概要/单镜故事 UI + `storystage` 前缀；`src/store.ts` 的 `NodeKind.storystage`；`src/App.tsx` 的节点菜单/预设按钮/连线规则/配色；`server/presets.cjs` 的 `storyBot()` + `server/server.js` 预设路由。
+**实现位置**：`src/story.ts`（`splitStoryUnits` / `expandStory` / `fillStoryTemplate` / `DEFAULT_STORY_PROMPT`）；`src/nodes/index.tsx` 的 `BotStageNodeInner({ story, storyChain })` + `StoryPikaStageNode` / `StoryPiStageNode`（`StoryStageNode` 为旧画布兼容）+ 故事概要/单镜故事 UI + `storyPrefix`；`src/store.ts` 的 `NodeKind.storypikastage` / `storypistage`；`src/App.tsx` 的节点菜单/预设按钮/连线规则/配色；`server/presets.cjs` 的 `storyBotCanvas({ variant })` / `storyPikaBot()` / `storyPiBot()` + `server/server.js` 预设路由。
+
+### 🎭 动作迁移画布（`GET /api/presets/motion-transfer`）
+
+顶部 **🎭 动作迁移画布** 载入「👤 人物参考图 + 🎞 动作参考视频 → 🧩 动作迁移画布」。工作流 `Minimax+H3+动作迁移`（项目根目录与 ComfyUI workflows 目录各一份）由 `MiniMaxH3+动作迁移.json` 改造，把秒数/fps/分辨率/步数给了可直接运行的默认值。
+
+| 项目 | 说明 |
+|---|---|
+| 人物图 | `refimage` 节点 → `LoadImage` #8：人物身份、脸、服装、背景的唯一来源 |
+| 动作视频 | `videoref` 节点 → `VHS_LoadVideo` #22：只取动作/节奏/镜头时序，不带入视频里的人物与场景；也可在 workflow 节点内直接上传兜底 |
+| 提示词 | #10 动作目标由节点 prompt 绑定；#11 主体一致性、#13 图像描述由预设 patch 写死，防止通用 prompt 槽位把三段覆盖成同一句 |
+| 默认参数 | #7 秒数=8（17n+5 帧对齐）、#12 fps=24、#9 最长边=1024、#14 steps=8（euler）；都能在「⚙ 节点参数」里改 |
+| 输出 | 工作流 `VHS_VideoCombine` → `wfResults[nodeId]`，拼接节点按连线顺序收片 |
+| 后端 | `workflow_lib` 新增 `VIDEO_LOADERS` / `slots.video`，上传走 `/api/upload` 的 `kind=video`，提交前拷进 ComfyUI input 并强制刷新动态 COMBO 定义 |
+
+**实现位置**：新节点 `src/nodes/index.tsx` 的 `VideoRefNode` + `WorkflowNode` 的 `useVideo`/`videoSrc` 绑定；`src/store.ts` 的 `NodeKind.videoref` 与 `WfNodeConfig.video`；`src/api.ts` 的 `upload('video')` 与 `runWorkflow({ video })`；`server/workflow_lib.cjs` 的视频槽位/绑定；`server/presets.cjs` 的 `motionTransfer()`；`server/server.js` 的 `motion-transfer` 路由。
 
 #### 提速（608×1056 / 192 帧实测，同一台 5080 Laptop）
 
@@ -298,12 +320,15 @@ workspace/outputs/<job>_MV.mp4  ← /media/... 以 Range 方式回传给 <video>
 | `POST /api/workflows/run` | 运行指定工作流：`{workflowId,image,image2,audio,prompt,seed,width,height,patch,outputName}`；`image2` 会在 `ref_images.ref_image_1` 上补一个 LoadImage（只改本次请求） |
 | `GET /api/workflows/run/:id` | 工作流运行状态/日志/输出文件 |
 | `GET /api/uploads` | 已上传素材清单（供工作流节点挑选） |
+| `GET /api/presets/motion-transfer` | 动作迁移画布预设（人物图 + 动作参考视频 + H3 动作迁移工作流） |
 | `GET /api/presets/storyboard` | 分镜台流程预设：默认那条 ①→⑧ 链路 + 已绑定素材/参数 |
 | `GET /api/presets/bot-mv` | bot MV 画布预设：带真实素材路径的节点/连线/参数 |
 | `GET /api/presets/bot-mv-auto` | bot 导演台画布预设（按 MP3 时长自动拆分镜） |
 | `GET /api/presets/bot-duo` | 双人bot导演台画布预设（两张人物图交替出镜） |
 | `GET /api/presets/bot-pika6` | Pika6 bot 导演台画布预设（Pika H3 Flex 6 步模型链） |
-| `GET /api/presets/story-bot` | 故事 bot 画布预设（故事概要扩写到每镜，再逐镜生成） |
+| `GET /api/presets/story-pika` | 故事 Pika 画布预设（Pika6 6 步，产物前缀 `storypika`） |
+| `GET /api/presets/story-pi` | 故事 pi 画布预设（pi-H3 2 步 DWD + Sage，产物前缀 `storypi`） |
+| `GET /api/presets/story-bot` | 旧故事画布入口（兼容，落到 pi 版） |
 | `GET /api/probe?path=` | 媒体探测（ffprobe）：时长/分辨率/编码，导演台拆分镜用 |
 | `POST /api/stitch` | 拼接成片：`{clips,audio,start,fade,title,outputName}` → 成片 URL |
 | `GET /media/...` | 素材/成片文件，支持 Range |

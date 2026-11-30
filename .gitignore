@@ -13,6 +13,13 @@ MV制作交付/输出/
 *.wav
 *.lrc
 
+# ---- Remotion / 抖音 PPT 调试截图与中间文件 ----
+DouyinPPT/out/*.png
+DouyinPPT/out/*.jpg
+DouyinPPT/.workbuddy_tts_test.txt
+DouyinPPT/public/audio/_input.txt
+DouyinPPT/public/audio/test.vtt
+
 # ---- Python ----
 __pycache__/
 *.py[cod]

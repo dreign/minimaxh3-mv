@@ -5,7 +5,7 @@ import type { Asset, AssetKind, Analysis, Params, Shot, JobState, Keyframe, Work
 import { DEFAULT_PARAMS } from './types';
 import { pickRandomScene } from './scenes';
 
-export type NodeKind = 'image' | 'refimage' | 'audio' | 'lyrics' | 'analyze' | 'storyboard' | 'keyframe' | 'generate' | 'export' | 'workflow' | 'stitch' | 'botstage' | 'duostage' | 'pikastage' | 'storystage';
+export type NodeKind = 'image' | 'refimage' | 'videoref' | 'audio' | 'lyrics' | 'analyze' | 'storyboard' | 'keyframe' | 'generate' | 'export' | 'workflow' | 'stitch' | 'botstage' | 'duostage' | 'pikastage' | 'storystage' | 'storypikastage' | 'storypistage';
 
 /** 片名默认从 MP3 文件名取：去掉扩展名，以及上传时加的 `audio_<时间戳>_` 前缀 */
 export function songTitleFromAsset(asset: Asset | null): string {
@@ -162,6 +162,10 @@ const savedCanvas = loadCanvas();
   /** 第二张参考图（可选）：接到 H3 的 ref_images.ref_image_1，用于服装/场景补充 */
   refImage2?: string;
   refImage2Name?: string;
+  /** 动作参考视频：动作迁移工作流用；优先取上游 videoref 节点，这里是手动上传的兜底 */
+  video?: string;
+  videoName?: string;
+  useVideo?: boolean;
 };
 
 /** 工作流节点最近一次成功输出，供「拼接成片」节点按连线顺序收片 */
@@ -428,11 +432,12 @@ export const useCanvas = create<CanvasState>((set, get) => ({
 
   addNode: (kind) => {
     const labels: Record<NodeKind, string> = {
-      image: '人物参考图', refimage: '👤 人物参考图', audio: '歌曲 MP3', lyrics: '歌词 LRC/TXT',
+      image: '人物参考图', refimage: '👤 人物参考图', videoref: '🎞 动作参考视频', audio: '歌曲 MP3', lyrics: '歌词 LRC/TXT',
       analyze: '节拍与歌词分析', storyboard: '分镜台', keyframe: '分镜首帧图',
       generate: 'H3 镜头生成', export: '合成与导出', workflow: '其他工作流',
       stitch: '拼接成片', botstage: 'bot 导演台', duostage: '👥 双人bot导演台',
-      pikastage: '🎞 Pika6 bot 导演台', storystage: '📖 故事 bot 画布',
+      pikastage: '🎞 Pika6 bot 导演台', storystage: '📖 故事 bot 画布（旧）',
+      storypikastage: '📖 故事 Pika 画布', storypistage: '⚡ 故事 pi 画布',
     };
     const n = get().nodes.length;
     set({

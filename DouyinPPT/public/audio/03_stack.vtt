@@ -1,0 +1,4 @@
+1
+00:00:00,100 --> 00:00:09,077
+架构分四层：React 加 React Flow 做无限画布，Node 起本地服务，Python 复用 ComfyUI 管线，ffmpeg 负责拼接。
+

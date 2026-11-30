@@ -108,6 +108,7 @@ export interface WorkflowInfo {
   slots: {
     image: WorkflowSlot[];
     audio: WorkflowSlot[];
+    video: WorkflowSlot[];
     prompt: WorkflowSlot[];
     seed: WorkflowSlot[];
     width: WorkflowSlot[];

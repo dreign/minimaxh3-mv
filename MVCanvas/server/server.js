@@ -185,7 +185,7 @@ async function api(req, res, url) {
       const runId = wfLib.startRun({
         workflows, runStore: wfRuns, outputsDir: OUTPUTS,
         workflowId: b.workflowId,
-        image: b.image || null, image2: b.image2 || null, audio: b.audio || null,
+        image: b.image || null, image2: b.image2 || null, audio: b.audio || null, video: b.video || null,
         prompt: b.prompt || '', seed: Number(b.seed),
         width: Number(b.width) || 0, height: Number(b.height) || 0,
         patch: b.patch || null, outputName: b.outputName || '',
@@ -235,6 +235,9 @@ async function api(req, res, url) {
       presets.botMvAuto({ workspace: WORKSPACE }),
       presets.botDuo({ workspace: WORKSPACE }),
       presets.botPika6({ workspace: WORKSPACE }),
+      presets.motionTransfer({ workspace: WORKSPACE }),
+      presets.storyPikaBot({ workspace: WORKSPACE }),
+      presets.storyPiBot({ workspace: WORKSPACE }),
       presets.storyBot({ workspace: WORKSPACE }),
     ];
     return ok(res, { presets: list.map((one) => ({ id: one.id, name: one.name, note: one.note, missing: one.missing })) });
@@ -248,6 +251,9 @@ async function api(req, res, url) {
     if (id === 'bot-mv-auto') return ok(res, presets.botMvAuto({ workspace: WORKSPACE }));
     if (id === 'bot-duo') return ok(res, presets.botDuo({ workspace: WORKSPACE }));
     if (id === 'bot-pika6') return ok(res, presets.botPika6({ workspace: WORKSPACE }));
+    if (id === 'motion-transfer') return ok(res, presets.motionTransfer({ workspace: WORKSPACE }));
+    if (id === 'story-pika') return ok(res, presets.storyPikaBot({ workspace: WORKSPACE }));
+    if (id === 'story-pi') return ok(res, presets.storyPiBot({ workspace: WORKSPACE }));
     if (id === 'story-bot') return ok(res, presets.storyBot({ workspace: WORKSPACE }));
     return fail(res, '预设不存在', 404);
   }
@@ -307,7 +313,7 @@ async function api(req, res, url) {
 
   if (p === '/api/upload' && req.method === 'POST') {
     const b = await readBody(req);
-    const kind = ['image', 'audio', 'lyrics'].includes(b.kind) ? b.kind : 'asset';
+    const kind = ['image', 'audio', 'lyrics', 'video'].includes(b.kind) ? b.kind : 'asset';
     const name = safeName(b.name || 'upload');
     const file = path.join(ASSETS, `${kind}_${Date.now()}_${name}`);
     fs.writeFileSync(file, Buffer.from(b.data || '', 'base64'));

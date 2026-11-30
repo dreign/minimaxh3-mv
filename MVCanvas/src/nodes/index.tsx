@@ -286,6 +286,57 @@ export function RefImageNode() {
   );
 }
 
+/** 动作参考视频节点：动作迁移画布专用。只迁移动作，不取用它的人物/背景。 */
+export function VideoRefNode() {
+  const nodeId = useNodeId();
+  const nodeData = useCanvas((s) => (nodeId ? s.nodes.find((n: any) => n.id === nodeId)?.data : undefined));
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const video = String(nodeData?.video || '');
+  const videoName = String(nodeData?.videoName || '');
+
+  const onFile = async (file?: File) => {
+    if (!file || !nodeId) return;
+    setBusy(true); setError('');
+    try {
+      const a = await api.upload('video', file);
+      useCanvas.getState().setNodeData(nodeId, { video: a.path, videoName: file.name });
+    } catch (e: any) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  const clear = () => {
+    if (nodeId) useCanvas.getState().setNodeData(nodeId, { video: '', videoName: '' });
+  };
+
+  return (
+    <NodeShell label={String(nodeData?.label || '🎞 动作参考视频')} icon="🎞" accent="#38bdf8" width={268}>
+      <Handle type="source" position={Position.Right} id="out" />
+      <input ref={inputRef} type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" hidden
+        onChange={(e) => { onFile(e.target.files?.[0]); e.currentTarget.value = ''; }} />
+      {video ? (
+        <>
+          <video src={mediaUrl(video)} controls playsInline preload="metadata"
+            style={{ width: '100%', maxHeight: 180, background: '#000', borderRadius: 8 }} />
+          <div className="row gap8 mt8">
+            <div className="asset-name" style={{ flex: 1 }} title={videoName}>{videoName}</div>
+            <button className="btn tiny" onClick={() => inputRef.current?.click()}>更换</button>
+            <button className="btn tiny ghost" onClick={clear}>清除</button>
+          </div>
+        </>
+      ) : (
+        <button className={`dropzone ${busy ? 'busy' : ''}`} onClick={() => inputRef.current?.click()}>
+          <span className="drop-icon">＋</span>
+          <span>{busy ? '上传中…' : '点击上传动作参考视频'}</span>
+          <small>mp4 / mov / webm，只取动作</small>
+        </button>
+      )}
+      <div className="muted tiny-text mt8">连到「🧩 动作迁移画布」；人物身份与背景仍取「👤 人物参考图」</div>
+      {error && <div className="err">{error}</div>}
+    </NodeShell>
+  );
+}
+
 export function AudioNode() {
   const asset = useCanvas((s) => s.assets.audio);
   const analysis = useCanvas((s) => s.analysis);
@@ -1032,6 +1083,8 @@ export function WorkflowNode() {
   const loadWorkflows = useCanvas((s) => s.loadWorkflows);
   const assets = useCanvas((s) => s.assets);
   const params = useCanvas((s) => s.params);
+  const edges = useCanvas((s) => s.edges);
+  const allNodes = useCanvas((s) => s.nodes);
   const wfPatch = useCanvas((s) => s.wfPatch);
   const setWfPatch = useCanvas((s) => s.setWfPatch);
   const resetWfPatch = useCanvas((s) => s.resetWfPatch);
@@ -1056,6 +1109,12 @@ export function WorkflowNode() {
   const [refImage2Name, setRefImage2Name] = useState(cfg?.refImage2Name || '');
   const [refBusy, setRefBusy] = useState(false);
   const ref2Ref = useRef<HTMLInputElement>(null);
+  /** 动作参考视频：优先取上游「🎞 动作参考视频」节点，节点内上传作为兜底 */
+  const [useVideo, setUseVideo] = useState(cfg?.useVideo ?? true);
+  const [videoPath, setVideoPath] = useState(cfg?.video || '');
+  const [videoName, setVideoName] = useState(cfg?.videoName || '');
+  const [videoBusy, setVideoBusy] = useState(false);
+  const videoRef = useRef<HTMLInputElement>(null);
   const [run, setRun] = useState<WorkflowRun | null>(null);
   const [error, setError] = useState('');
   const [nodes, setNodes] = useState<WorkflowNodeInfo[] | null>(null);
@@ -1070,7 +1129,18 @@ export function WorkflowNode() {
   const slots = wf?.slots;
   const hasImage = !!slots?.image.length;
   const hasAudio = !!slots?.audio.length;
+  const hasVideo = !!slots?.video.length;
   const hasPrompt = !!slots?.prompt.length;
+  /** 按连线顺序取第一个上游视频节点（动作迁移画布固定只有一条视频连线） */
+  const linkedVideoNode = nodeId && edges.some((e: any) => e.target === nodeId)
+    ? edges.filter((e: any) => e.target === nodeId)
+      .map((e: any) => allNodes.find((n: any) => n.id === e.source))
+      .find((n: any) => n?.data?.kind === 'videoref')
+    : undefined;
+  const upstreamVideo = String(linkedVideoNode?.data?.video || '');
+  const upstreamVideoName = String(linkedVideoNode?.data?.videoName || '');
+  const videoSrc = upstreamVideo || videoPath;
+  const videoLabel = upstreamVideo ? upstreamVideoName : videoName;
   const hasSeed = !!slots?.seed.length;
   const hasDim = !!slots?.width.length && !!slots?.height.length;
 
@@ -1153,7 +1223,10 @@ export function WorkflowNode() {
       if (known && !allowed) continue;
       const clean: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(inputs)) {
-        if (allowed && !allowed.has(k)) continue;
+        // 预设写死的值信任它：像动作迁移的 #11/#13 被通用 prompt 槽位接管，
+        // 节点参数清单里看不到，但它们确实是有效输入，不能被过滤掉。
+        const fromPreset = !!(cfg && cfg.patch && cfg.patch[nid] && k in cfg.patch[nid]);
+        if (allowed && !allowed.has(k) && !fromPreset) continue;
         if (v === undefined || v === null) continue;
         clean[k] = v;
       }
@@ -1178,13 +1251,29 @@ export function WorkflowNode() {
     if (nodeId) setNodeWf(nodeId, { refImage2: '', refImage2Name: '' });
   };
 
+  const pickVideo = async (file?: File) => {
+    if (!file) return;
+    setVideoBusy(true); setError('');
+    try {
+      const a = await api.upload('video', file);
+      setVideoPath(a.path); setVideoName(file.name);
+      if (nodeId) setNodeWf(nodeId, { video: a.path, videoName: file.name });
+    } catch (e: any) { setError(e.message); }
+    finally { setVideoBusy(false); }
+  };
+  const clearVideo = () => {
+    setVideoPath(''); setVideoName('');
+    if (nodeId) setNodeWf(nodeId, { video: '', videoName: '' });
+  };
+
   const onRun = async () => {
     if (!wf) { setError('请选择工作流'); return; }
     if (!wf.readable) { setError('该工作流文件无法解析，请重新导出'); return; }
     setError('');
     // 画布预设节点：把当前控件值写回节点，保存画布 / 刷新后仍能复现
     if (cfg && nodeId) {
-      setNodeWf(nodeId, { prompt, seed, width, height, outputName, useImage, useAudio, refImage2, refImage2Name });
+      setNodeWf(nodeId, { prompt, seed, width, height, outputName, useImage, useAudio, useVideo,
+        refImage2, refImage2Name, video: videoPath, videoName });
     }
     try {
       const { runId } = await api.runWorkflow({
@@ -1192,6 +1281,7 @@ export function WorkflowNode() {
         image: hasImage && useImage ? (assets.image?.path || null) : null,
         image2: refImage2 || null,
         audio: hasAudio && useAudio ? (assets.audio?.path || null) : null,
+        video: hasVideo && useVideo ? (videoSrc || null) : null,
         prompt: hasPrompt ? prompt : '',
         seed,
         width: hasDim ? width : 0,
@@ -1310,6 +1400,30 @@ export function WorkflowNode() {
         <input ref={ref2Ref} type="file" accept="image/*" hidden
           onChange={(e) => { pickRef2(e.target.files?.[0]); e.currentTarget.value = ''; }} />
       </div>
+
+      {hasVideo && (
+        <>
+          <div className="row gap8 mt8" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <label className="check" title="把 VHS_LoadVideo 的视频换成动作参考视频">
+              <input type="checkbox" checked={useVideo} onChange={(e) => setUseVideo(e.target.checked)} />动作参考视频
+            </label>
+            <span className="muted tiny-text" title={videoSrc || ''}>
+              {videoSrc ? `${upstreamVideo ? '上游：' : ''}${videoLabel.slice(-22)}` : '未上传，将用工作流自带默认视频'}
+            </span>
+            {!upstreamVideo && (
+              <>
+                <button className="btn tiny" onClick={() => videoRef.current?.click()} disabled={videoBusy}>
+                  {videoBusy ? '上传中…' : videoPath ? '更换' : '＋ 上传'}
+                </button>
+                {videoPath && <button className="btn tiny ghost" onClick={clearVideo}>清除</button>}
+                <input ref={videoRef} type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" hidden
+                  onChange={(e) => { pickVideo(e.target.files?.[0]); e.currentTarget.value = ''; }} />
+              </>
+            )}
+          </div>
+          <div className="muted tiny-text">只迁移动作/节奏；人物身份与背景取「👤 人物参考图」</div>
+        </>
+      )}
 
       {hasPrompt && (
         <div className="scene-field mt8">
@@ -1537,8 +1651,12 @@ type BotShot = {
 
 /** 单人 / 双人 / Pika6 / 故事版 bot 导演台共用的实现。
  *  duo=true 启用双人物图与逐镜选人；pika=true 走 Pika H3 Flex 的 6 步工作流（步数固定，只调分辨率）；
- *  story=true 走故事画布：输入故事概要，拆镜时润色扩写到足够每镜长度，再逐镜生成。 */
-function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?: boolean; pika?: boolean; story?: boolean }) {
+ *  story=true 走故事画布：输入故事概要，拆镜时润色扩写到足够每镜长度，再逐镜生成。
+ *  storyChain='pika'|'pi' 把故事画布固定成一条链（两个独立画布，不再需要回滚切换）；
+ *  不传 storyChain 的是旧 storystage 节点，仍按 nodeData.workflowId 决定，兼容已保存的画布。 */
+function BotStageNodeInner({ duo = false, pika = false, story = false, storyChain }: {
+  duo?: boolean; pika?: boolean; story?: boolean; storyChain?: 'pika' | 'pi';
+}) {
   const nodeId = useNodeId();
   const { fitView } = useReactFlow();
   const nodeData = useCanvas((s) => (nodeId ? s.nodes.find((n: any) => n.id === nodeId)?.data : undefined));
@@ -1547,8 +1665,11 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
   const edges = useCanvas((s) => s.edges);
   const allNodes = useCanvas((s) => s.nodes);
 
-  // 故事版复用 Pika6 工作流（Pika H3 Flex 6 步 + 音频驱动），只把提示词换成故事段落
-  const workflowId = String(nodeData?.workflowId || (pika || story ? 'Minimax+H3+bot+Pika6' : 'Minimax+H3+bot'));
+  // 两条故事画布各锁一条链：Pika6 6 步 / pi-H3 2 步 DWD + Sage。旧 storystage 仍读节点里保存的选择。
+  const storyWfId = storyChain === 'pika' ? 'Minimax+H3+bot+Pika6' : 'Minimax+H3+bot+piH3-DWD2';
+  const workflowId = String(nodeData?.workflowId || (story ? storyWfId : pika ? 'Minimax+H3+bot+Pika6' : 'Minimax+H3+bot'));
+  /** 产物前缀：两个故事画布分开，互不覆盖 */
+  const storyPrefix = storyChain === 'pika' ? 'storypika' : storyChain === 'pi' ? 'storypi' : 'storystage';
   const [audioDur, setAudioDur] = useState(0);
   const [probeError, setProbeError] = useState('');
   const [start, setStart] = useState(String(nodeData?.audioStart ?? '0:00'));
@@ -1556,7 +1677,7 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
   const [useSec, setUseSec] = useState(String(nodeData?.useSeconds ?? ''));
   const [count, setCount] = useState(String(nodeData?.shotCount ?? ''));
   const [mp, setMp] = useState(Number(nodeData?.megapixels ?? 0.6));
-  const [steps, setSteps] = useState(Number(nodeData?.steps ?? (pika ? 6 : 4)));
+  const [steps, setSteps] = useState(Number(nodeData?.steps ?? (pika || storyChain === 'pika' ? 6 : story ? 2 : 4)));
   const [aspect, setAspect] = useState(String(nodeData?.aspect ?? '9:16 (Portrait Widescreen)'));
   const [seed0, setSeed0] = useState(Number(nodeData?.baseSeed ?? params.seed ?? 2026112501));
   const [tpl, setTpl] = useState((() => {
@@ -1859,9 +1980,10 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
     p[roles.crop] = { start_time: shot.start, end_time: shot.end };
     p[roles.res] = { aspect_ratio: aspect, megapixels: Number(mp) || 0.6, multiple: 32 };
     p[roles.seed] = { noise_seed: shot.seed };
-    p[roles.combine] = { filename_prefix: `${story ? 'storystage' : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}/S${shot.n}`, frame_rate: 24 };
-    // Pika6 工作流的采样步数写死在 ManualSigmas 里（6 步），没有 steps 输入可改
-    if (roles.sched && !pika) p[roles.sched] = { steps: Math.max(1, Math.round(steps)) };
+    p[roles.combine] = { filename_prefix: `${story ? storyPrefix : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}/S${shot.n}`, frame_rate: 24 };
+    // Pika6 的 6 步写死在 ManualSigmas；pi-H3 的 2 步写死在 pi-Flow Scheduler + DWD 适配器。
+    // 两条链都不要被画布上的「采样步数」覆盖，否则 2 步会被改成 6 步、进度估算也会失真。
+    if (roles.sched && !pika && !story) p[roles.sched] = { steps: Math.max(1, Math.round(steps)) };
     return p;
   };
 
@@ -1981,7 +2103,7 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
         width: params.width,
         height: params.height,
         patch: patchFor({ ...shot, seed }),
-        outputName: `${story ? 'storystage' : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}_S${shot.n}`,
+        outputName: `${story ? storyPrefix : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}_S${shot.n}`,
       });
       // runId 立刻落盘：刷新/关页后还能靠它接回这一镜
       setOne(idx, { runId });
@@ -2127,8 +2249,9 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
   // 实测标定（608×1056 / 192 帧）：8 步 257s、4 步 181s、4 步@0.45MP 124s
   // 固定开销（装载 + VAE 解码 + 封装）随像素线性，采样单步近似按像素^1.4 增长
   const px = Math.max(0.1, Number(mp) || 0.6) / 0.6;
-  // Pika Flex 的 fl2va 模型比 turbo 链略快：6 步 0.6MP 实测 178s，按 0.79 折算
-  const perShotSec = Math.round(((8 + 80 * px) + Math.max(1, steps) * 23 * Math.pow(px, 1.4)) * (pika ? 0.79 : 1));
+  // Pika Flex 的 fl2va 比 turbo 略快（6 步 0.6MP 实测 178s → 0.79）；pi-H3 2 步有 DWD 解码，实测约 196s → 1.45
+  const perShotSec = Math.round(((8 + 80 * px) + Math.max(1, steps) * 23 * Math.pow(px, 1.4))
+    * (storyChain === 'pi' ? 1.45 : pika ? 0.79 : 1));
   const totalSec = shots.length * perShotSec;
   // 单位别搞混：这里算的是秒，显示时换算成小时/分钟
   const estLabel = totalSec >= 3600
@@ -2137,15 +2260,16 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
 
   return (
     <NodeShell
-      label={String(nodeData?.label || (story ? '📖 故事 bot 画布' : duo ? '👥 双人bot导演台' : pika ? '🎞 Pika6 bot 导演台' : 'bot 导演台'))}
-      icon={story ? '📖' : duo ? '👥' : pika ? '🎞' : '🎬'}
-      accent={story ? '#fbbf24' : duo ? '#f472b6' : pika ? '#38bdf8' : '#a78bfa'}
+      label={String(nodeData?.label || (storyChain === 'pika' ? '📖 故事 Pika 画布' : storyChain === 'pi' ? '⚡ 故事 pi 画布'
+        : story ? '📖 故事 bot 画布' : duo ? '👥 双人bot导演台' : pika ? '🎞 Pika6 bot 导演台' : 'bot 导演台'))}
+      icon={storyChain === 'pi' ? '⚡' : story ? '📖' : duo ? '👥' : pika ? '🎞' : '🎬'}
+      accent={storyChain === 'pika' ? '#38bdf8' : story ? '#fbbf24' : duo ? '#f472b6' : pika ? '#38bdf8' : '#a78bfa'}
       width={430}>
       <Handle type="target" position={Position.Left} id="in" />
       <Handle type="source" position={Position.Right} id="out" />
 
       <div className="muted tiny-text" style={{ marginBottom: 6 }}>
-        {story ? '写一段故事概要 → 拆镜时自动润色改写到每一镜 → 逐镜生成 '
+        {story ? `写一段故事概要 → 拆镜时自动润色改写到每一镜 → 逐镜生成（${workflowId.includes('piH3') ? 'pi-H3 2步 DWD + Sage' : 'Pika6 6步'}）`
           : duo ? '两位人物交替出镜：逐镜指定图1/图2，按 MP3 时长拆镜，逐镜跑 '
           : pika ? 'Pika H3 Flex 6 步（lcm + ManualSigmas，步数固定）：按 MP3 时长拆镜，逐镜跑 '
           : '按 MP3 真实时长自动拆成多个分镜，逐镜跑 '}
@@ -2313,6 +2437,23 @@ function BotStageNodeInner({ duo = false, pika = false, story = false }: { duo?:
 
       {story && (
         <>
+          {storyChain ? (
+            <div className="muted tiny-text mt4" title="这条故事画布专用一条模型链；要试另一条请用顶部对应的故事画布按钮">
+              模型链固定：<b>{workflowId}</b>（{' '}
+              {storyChain === 'pi' ? 'pi-H3 2步 DWD + Sage' : 'Pika6 6步'}，产物前缀 <b>{storyPrefix}</b> ）
+            </div>
+          ) : (
+            <label className="bot-line" title="旧版故事画布：两条链都能选。新的两个故事画布已各自锁链，不必再切换/回滚">
+              <b>模型链</b>
+              <select value={workflowId} onChange={(e) => {
+                const v = e.target.value;
+                persist({ workflowId: v, steps: v.includes('piH3') ? 2 : 6 });
+              }}>
+                <option value="Minimax+H3+bot+piH3-DWD2">pi-H3 2步 DWD + Sage（实验）</option>
+                <option value="Minimax+H3+bot+Pika6">Pika6 6步（原版）</option>
+              </select>
+            </label>
+          )}
           <label className="bot-line" title="写一小段故事就行，拆镜时会自动润色扩写到足够每一镜的长度；每镜故事还能单独手改">
             <b>故事概要</b>（拆镜时润色改写到每一镜）
             <textarea rows={5} value={synopsis} placeholder="例：深夜，一名旅人独自走在雨后的旧街。他在老店门前停下，推开那扇门，与多年未见的老友重逢。"
@@ -2509,8 +2650,12 @@ export const BotStageNode = () => <BotStageNodeInner duo={false} />;
 export const DuoStageNode = () => <BotStageNodeInner duo />;
 /** Pika6 版：Pika H3 Flex fl2va + lcm + 6 步 ManualSigmas（步数固定，只调分辨率） */
 export const PikaStageNode = () => <BotStageNodeInner pika />;
-/** 故事版：输入故事概要，拆镜时润色扩写到每镜，再逐镜生成（复用 Pika6 6 步工作流） */
+/** 旧故事版节点：保留已保存画布的兼容性，模型链由节点数据决定 */
 export const StoryStageNode = () => <BotStageNodeInner story />;
+/** 故事 Pika 画布：Pika6 6 步，产物前缀 storypika */
+export const StoryPikaStageNode = () => <BotStageNodeInner story storyChain="pika" />;
+/** 故事 pi 画布：pi-H3 2 步 DWD + Sage，产物前缀 storypi */
+export const StoryPiStageNode = () => <BotStageNodeInner story storyChain="pi" />;
 
 export function StitchNode() {
   const nodeId = useNodeId();
@@ -2645,6 +2790,7 @@ export function StitchNode() {
 export const nodeTypes = {
   image: ImageNode,
   refimage: RefImageNode,
+  videoref: VideoRefNode,
   audio: AudioNode,
   lyrics: LyricsNode,
   analyze: AnalyzeNode,
@@ -2658,6 +2804,8 @@ export const nodeTypes = {
   duostage: DuoStageNode,
   pikastage: PikaStageNode,
   storystage: StoryStageNode,
+  storypikastage: StoryPikaStageNode,
+  storypistage: StoryPiStageNode,
 };
 
 // Keep a tiny helper used by the App for the timeline strip.

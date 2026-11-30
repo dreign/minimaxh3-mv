@@ -15,7 +15,8 @@ async function request<T = any>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<any>('/api/health'),
 
-  upload: async (kind: AssetKind, file: File) => {
+  /** video 只供「动作参考视频」节点使用，不进入全局 assets（AssetKind 仍只有图/音/歌词） */
+  upload: async (kind: AssetKind | 'video', file: File) => {
     const data = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
@@ -73,6 +74,7 @@ export const api = {
 
   runWorkflow: (payload: {
     workflowId: string; image?: string | null; image2?: string | null; audio?: string | null;
+    video?: string | null;
     prompt?: string; seed?: number; width?: number; height?: number;
     patch?: Record<string, Record<string, unknown>> | null; outputName?: string;
   }) => request<{ runId: string }>('/api/workflows/run', { method: 'POST', body: JSON.stringify(payload) }),

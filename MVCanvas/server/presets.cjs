@@ -300,10 +300,18 @@ function botPika6({ workspace, workflowId = 'Minimax+H3+bot+Pika6' }) {
   };
 }
 
-/** 故事 bot 画布：基于 Pika6 bot 导演台，输入故事概要 → 拆镜时润色扩写到每一镜 → 逐镜生成视频。
- *  节点结构与 botPika6 同构（人物参考图 → 故事导演台 → 拼接），差别只在导演台类型与
- *  data.synopsis（默认给一段可直接改写的示例故事）。扩写逻辑在前端 src/story.ts。 */
-function storyBot({ workspace, workflowId = 'Minimax+H3+bot+Pika6' }) {
+/** 故事画布（两个独立版本）：输入故事概要 → 拆镜时润色扩写到每一镜 → 逐镜生成视频。
+ *  variant='pika' 锁 Pika6 6 步，variant='pi' 锁 pi-H3 2 步 DWD + Sage；
+ *  节点类型、产物前缀、输出名都分开，两条链可以并存，不用再回滚切换。
+ *  扩写逻辑在前端 src/story.ts，节点结构与 botPika6 同构。 */
+function storyBotCanvas({ workspace, variant = 'pi' }) {
+  const isPika = variant === 'pika';
+  const workflowId = isPika ? 'Minimax+H3+bot+Pika6' : 'Minimax+H3+bot+piH3-DWD2';
+  const prefix = isPika ? 'storypika' : 'storypi';
+  const kind = isPika ? 'storypikastage' : 'storypistage';
+  const label = isPika ? '📖 故事 Pika 画布' : '⚡ 故事 pi 画布';
+  const steps = isPika ? 6 : 2;
+  const videoName = isPika ? 'StoryPikaMV_长视频' : 'StoryPiMV_长视频';
   const assetsDir = path.join(workspace, 'assets');
   const audio = firstFile(assetsDir, (f) => /\.(mp3|m4a|wav)$/i.test(f));
   const node = (id, kind, label, x, y, data = {}) => ({ id, type: kind, position: { x, y }, data: { kind, label, ...data } });
@@ -311,40 +319,42 @@ function storyBot({ workspace, workflowId = 'Minimax+H3+bot+Pika6' }) {
   const sampleStory = '深夜，一名旅人独自走在雨后的旧街。街灯昏黄，影子被拉得很长。他在一家老店门前停下脚步，抬头望见窗里透出的暖光。犹豫片刻，他轻轻推开那扇门。店里的人抬起头，两人目光相遇，都愣住了。多年未见的老友，终于在这一刻重逢。';
 
   const nodes = [
-    node('story-ref', 'refimage', '👤 人物参考图', -380, 80),
-    node('story-audio', 'audio', '① 歌曲 MP3', 0, 80),
-    node('story-stage', 'storystage', '📖 故事 bot 画布', 360, 80, {
+    node(`${prefix}-ref`, 'refimage', '👤 人物参考图', -380, 80),
+    node(`${prefix}-audio`, 'audio', '① 歌曲 MP3', 0, 80),
+    node(`${prefix}-stage`, kind, label, 360, 80, {
       workflowId,
       synopsis: sampleStory,
       audioStart: '0:00',
       shotSeconds: 8,
       shotCount: '',
       megapixels: 0.6,
-      steps: 6,
+      steps,
       aspect: '9:16 (Portrait Widescreen)',
       baseSeed: 2026112901,
       autoStitch: true,
       title: '',
       fade: 0.6,
-      outputName: 'StoryBotMV_长视频',
+      outputName: videoName,
       shots: [],
     }),
-    node('story-stitch', 'stitch', '⑩ 拼接成片（可选）', 900, 80, {
-      start: '0:00', title: '', fade: 0.6, outputName: 'StoryBotMV_长视频_拼接',
+    node(`${prefix}-stitch`, 'stitch', '⑩ 拼接成片（可选）', 900, 80, {
+      start: '0:00', title: '', fade: 0.6, outputName: `${videoName}_拼接`,
     }),
   ];
   const edges = [
-    { id: 'e-story-ref', source: 'story-ref', sourceHandle: 'out', target: 'story-stage', targetHandle: 'in', animated: true, style: { stroke: '#f9a8d4' } },
-    { id: 'e-story-aud', source: 'story-audio', sourceHandle: 'out', target: 'story-stage', targetHandle: 'in', animated: true, style: { stroke: '#60a5fa' } },
-    { id: 'e-story-out', source: 'story-stage', sourceHandle: 'out', target: 'story-stitch', targetHandle: 'in', animated: true, style: { stroke: '#fbbf24' } },
+    { id: `e-${prefix}-ref`, source: `${prefix}-ref`, sourceHandle: 'out', target: `${prefix}-stage`, targetHandle: 'in', animated: true, style: { stroke: '#f9a8d4' } },
+    { id: `e-${prefix}-aud`, source: `${prefix}-audio`, sourceHandle: 'out', target: `${prefix}-stage`, targetHandle: 'in', animated: true, style: { stroke: '#60a5fa' } },
+    { id: `e-${prefix}-out`, source: `${prefix}-stage`, sourceHandle: 'out', target: `${prefix}-stitch`, targetHandle: 'in', animated: true, style: { stroke: isPika ? '#38bdf8' : '#fbbf24' } },
   ];
   const missing = [];
   if (!audio) missing.push('歌曲 MP3（workspace/assets）');
 
   return {
-    id: 'story-bot',
-    name: '📖 故事 bot 画布 · 故事概要扩写到每镜',
-    note: '在「👤 人物参考图」节点传一张人物照，在故事画布里写一段故事概要。按 MP3 拆镜时，概要会被润色扩写到足够每一镜的长度（每镜一段故事、可单独改写），再逐镜生成视频并拼接。复用 Pika6 的 6 步工作流与音频驱动口型；产物前缀 storystage。',
+    id: isPika ? 'story-pika' : 'story-pi',
+    name: isPika ? '📖 故事 Pika 画布 · Pika6 6步' : '⚡ 故事 pi 画布 · pi-H3 2步 DWD + Sage',
+    note: isPika
+      ? '故事概要 → 润色扩写到每一镜 → 逐镜生成。固定 Pika H3 Flex fl2va + lcm + 6 步 ManualSigmas，产物前缀 storypika，约 3 分钟/镜。想试 2 步 DWD 请用顶部「⚡ 故事 pi 画布」。'
+      : '故事概要 → 润色扩写到每一镜 → 逐镜生成。固定 pi-H3 2步 DWD + Sage（euler + pi-Flow + DWD Decode），产物前缀 storypi，实测约 3 分钟/镜。想要 Pika6 6 步原版请用顶部「📖 故事 Pika 画布」。',
     workflowId,
     nodes,
     edges,
@@ -355,13 +365,22 @@ function storyBot({ workspace, workflowId = 'Minimax+H3+bot+Pika6' }) {
       lyrics: null,
     },
     params: {
-      width: 608, height: 1056, fps: 24, turbo: true, steps: 6,
+      width: 608, height: 1056, fps: 24, turbo: true, steps,
       seed: 2026112901, useLyrics: false, burnSubs: false, duration: 0,
       scene: '',
     },
     missing,
   };
 }
+
+const storyPikaBot = ({ workspace }) => storyBotCanvas({ workspace, variant: 'pika' });
+const storyPiBot = ({ workspace }) => storyBotCanvas({ workspace, variant: 'pi' });
+/** 旧入口兼容：外部保存的 /api/presets/story-bot 链接仍可用，落到 pi 版 */
+const storyBot = ({ workspace }) => ({
+  ...storyBotCanvas({ workspace, variant: 'pi' }),
+  id: 'story-bot',
+  name: '📖 故事 bot 画布（旧入口 → 故事 pi 画布）',
+});
 
 /** 默认分镜台流程画布：①参考图 ②MP3 ③歌词 → ④节拍分析 → ⑤分镜台 → ⑥首帧图 → ⑦H3 逐镜 → ⑧合成
  *  与默认初始画布同构，区别是素材已经绑好、参数按工作区常见值收口，载入即可点「分析」开跑 */
@@ -425,4 +444,69 @@ function storyboardFlow({ workspace }) {
   };
 }
 
-module.exports = { botMvCanvas, botMvAuto, botDuo, botPika6, storyBot, storyboardFlow, SHOTS };
+/** 动作迁移画布：人物参考图 + 动作参考视频 → MiniMax H3 动作迁移工作流。
+ *  工作流 Minimax+H3+动作迁移.json 由 MiniMaxH3+动作迁移.json 改造而来（秒数/fps/分辨率给默认值）。
+ *  三段提示词各有分工：#10 由节点 prompt 绑定（动作目标），#11/#13 在 patch 里写死，
+ *  避免通用 prompt 槽位把「主体一致性」「图像描述」两段覆盖成同一句话。 */
+function motionTransfer({ workspace, workflowId = 'Minimax+H3+动作迁移' }) {
+  const assetsDir = path.join(workspace, 'assets');
+  const audio = firstFile(assetsDir, (f) => /\.(mp3|m4a|wav)$/i.test(f));
+  const node = (id, kind, label, x, y, data = {}) => ({ id, type: kind, position: { x, y }, data: { kind, label, ...data } });
+
+  const ACTION_PROMPT = '项目目标：让图片1中的人物在图片1的原始背景和场景中，严格模仿视频1中的人物动作。最高优先级：视频1只作为动作参考，必须逐帧跟随视频1的动作节奏、肢体轨迹、身体重心、手臂摆动、腿部步伐、头部转向、姿态幅度、动作时序和镜头运动。不要使用视频1的人物身份、服装、脸部、背景或场景。不要把视频1背景带入结果。必须严格保持视频1的原始时间轴，不要时间重映射，不要提前或延后动作，不要删除中间动作帧，不要补出参考视频中没有的动作。图片1中的人物与场景是：';
+  const LOCK_PROMPT = '图片1是视觉内容的最高优先级，负责人物身份、脸部五官、发型、体型、服装、颜色、材质、光照、背景、场景、构图和空间关系。生成结果必须保持图片1的人物在图片1的背景下运动，只迁移视频1的动作、姿势、身体运动、镜头节奏和时间节奏。不得保留视频1的背景，不得替换成视频1场景，不得改变图片1的环境与主体身份。不得根据图片1重新设计动作；视频1的每一段姿态变化都必须完整保留，动作起止点、速度曲线和停顿时机必须与视频1一致。';
+  const DESC_PROMPT = '详细描述图片中的人物身份、脸部五官、发型、体型、服装、颜色、材质、背景、场景、光照、构图和空间关系。不要描述动作姿势，不要推测运动，不要添加新动作。直接输出结果，不超过160个字。';
+
+  const nodes = [
+    node('motion-ref', 'refimage', '👤 人物参考图', -380, 60),
+    node('motion-video', 'videoref', '🎞 动作参考视频', -380, 400),
+    node('motion-stage', 'workflow', '🧩 动作迁移画布', 80, 150, {
+      wf: {
+        workflowId,
+        prompt: `${ACTION_PROMPT}人物在原场景中自然起舞，动作连贯，节奏贴合参考视频。`,
+        seed: 2026120101,
+        width: 0,
+        height: 0,
+        outputName: 'H3动作迁移',
+        useImage: true,
+        useAudio: false,
+        useVideo: true,
+        patch: {
+          11: { value: LOCK_PROMPT },
+          13: { value: DESC_PROMPT },
+          7: { value: 8 },
+          9: { value: 1024 },
+          12: { value: 24 },
+          14: { steps: 8 },
+        },
+      },
+    }),
+  ];
+  const edges = [
+    { id: 'e-motion-ref', source: 'motion-ref', sourceHandle: 'out', target: 'motion-stage', targetHandle: 'in', animated: true, style: { stroke: '#f9a8d4' } },
+    { id: 'e-motion-vid', source: 'motion-video', sourceHandle: 'out', target: 'motion-stage', targetHandle: 'in', animated: true, style: { stroke: '#38bdf8' } },
+  ];
+
+  return {
+    id: 'motion-transfer',
+    name: '🎭 动作迁移画布 · MiniMax H3',
+    note: '「👤 人物参考图」决定人物身份与背景，「🎞 动作参考视频」只提供动作/节奏；点工作流节点里的 ▶ 运行，结果自动登记到拼接节点。默认 8 秒 / 24fps / 最长边 1024 / 8 步 euler，可在节点参数面板里改。',
+    workflowId,
+    nodes,
+    edges,
+    shots: [],
+    assets: {
+      image: null,
+      audio: audio ? { name: path.basename(audio), path: audio, url: assetUrl(audio, 'assets') } : null,
+      lyrics: null,
+    },
+    params: {
+      width: 608, height: 1056, fps: 24, steps: 8, turbo: false,
+      seed: 2026120101, useLyrics: false, burnSubs: false, duration: 0,
+      scene: '',
+    },
+    missing: [],
+  };
+}
+
+module.exports = { botMvCanvas, botMvAuto, botDuo, botPika6, storyBotCanvas, storyPikaBot, storyPiBot, storyBot, motionTransfer, storyboardFlow, SHOTS };

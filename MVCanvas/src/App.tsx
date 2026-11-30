@@ -11,10 +11,13 @@ import type { JobState } from './types';
 import './styles.css';
 
 const ALLOWED: Record<NodeKind, NodeKind[]> = {
-  image: ['analyze', 'botstage'], refimage: ['duostage', 'pikastage', 'storystage'], audio: ['analyze', 'botstage', 'duostage', 'pikastage', 'storystage'], lyrics: ['analyze'],
+  image: ['analyze', 'botstage'], refimage: ['duostage', 'pikastage', 'storystage', 'storypikastage', 'storypistage'],
+  videoref: ['workflow'],
+  audio: ['analyze', 'botstage', 'duostage', 'pikastage', 'storystage', 'storypikastage', 'storypistage'], lyrics: ['analyze'],
   analyze: ['storyboard'], storyboard: ['keyframe'], keyframe: ['generate'],
   generate: ['export'], export: [], workflow: ['stitch'], stitch: [],
   botstage: ['stitch'], duostage: ['stitch'], pikastage: ['stitch'], storystage: ['stitch'],
+  storypikastage: ['stitch'], storypistage: ['stitch'],
 };
 
 /** 时间轴缩略视频：默认展示首帧，悬停播放、移出暂停，避免所有镜头同时解码 */
@@ -291,7 +294,8 @@ function Canvas() {
         <div className="toolbar">
           <select defaultValue="" onChange={(e) => { if (e.target.value) { addNode(e.target.value as NodeKind); e.target.value = ''; } }}>
             <option value="">＋ 添加节点</option>
-            <option value="image">人物参考图</option><option value="refimage">👤 人物参考图（双人用）</option><option value="audio">歌曲 MP3</option>
+            <option value="image">人物参考图</option><option value="refimage">👤 人物参考图（双人用）</option>
+            <option value="videoref">🎞 动作参考视频</option><option value="audio">歌曲 MP3</option>
             <option value="lyrics">歌词</option><option value="analyze">节拍分析</option>
             <option value="storyboard">分镜台</option><option value="keyframe">首帧图</option>
             <option value="generate">H3 生成</option>
@@ -301,15 +305,17 @@ function Canvas() {
             <option value="botstage">bot 导演台</option>
             <option value="duostage">👥 双人bot导演台</option>
             <option value="pikastage">🎞 Pika6 bot 导演台</option>
-            <option value="storystage">📖 故事 bot 画布</option>
+            <option value="storypikastage">📖 故事 Pika 画布</option>
+            <option value="storypistage">⚡ 故事 pi 画布</option>
+            <option value="storystage">📖 故事 bot 画布（旧）</option>
           </select>
           <button className="btn" onClick={() => newCanvas('storyboard')} disabled={presetBusy}
             title="载入默认分镜台流程：① 参考图 + ② MP3 → ④ 节拍分析 → ⑤ 分镜台 → ⑥ 首帧图 → ⑦ 逐镜生成 → ⑧ 合成（也可直接点「⚡ 一键生成 MV」）">
             {presetBusy ? '载入中…' : '📽 分镜台流程'}
           </button>
-          <button className="btn" onClick={() => newCanvas('bot-mv')} disabled={presetBusy}
-            title="载入 4 个固定 8 秒镜头的 bot 画布（1:28–2:00，逐镜手动运行）">
-            {presetBusy ? '载入中…' : '🎬 bot MV 画布'}
+          <button className="btn" onClick={() => newCanvas('motion-transfer')} disabled={presetBusy}
+            title="载入动作迁移画布：人物参考图 + 动作参考视频 → MiniMax H3 动作迁移工作流 → 视频输出（只迁移动作，不换人和背景）">
+            {presetBusy ? '载入中…' : '🎭 动作迁移画布'}
           </button>
           <button className="btn" onClick={() => newCanvas('bot-mv-auto')} disabled={presetBusy}
             title="载入 bot 导演台画布：按 MP3 时长自动拆分镜，逐镜跑完自动合成一条长视频（整首歌约 1 小时 GPU）">
@@ -323,9 +329,13 @@ function Canvas() {
             title="载入 Pika6 bot 导演台：Pika H3 Flex fl2va + lcm + 6 步 ManualSigmas，音频驱动口型；步数固定，只调清晰度">
             {presetBusy ? '载入中…' : '🎞 Pika6 bot 导演台'}
           </button>
-          <button className="btn" onClick={() => newCanvas('story-bot')} disabled={presetBusy}
-            title="载入故事 bot 画布：写一段故事概要，拆镜时自动润色扩写到每一镜，再逐镜生成视频并拼接（Pika6 6 步）">
-            {presetBusy ? '载入中…' : '📖 故事 bot 画布'}
+          <button className="btn" onClick={() => newCanvas('story-pika')} disabled={presetBusy}
+            title="载入故事 Pika 画布：故事概要 → 拆镜扩写到每镜 → 逐镜生成。固定 Pika6 6 步（fl2va + lcm + ManualSigmas），产物前缀 storypika">
+            {presetBusy ? '载入中…' : '📖 故事 Pika 画布'}
+          </button>
+          <button className="btn" onClick={() => newCanvas('story-pi')} disabled={presetBusy}
+            title="载入故事 pi 画布：故事概要 → 拆镜扩写到每镜 → 逐镜生成。固定 pi-H3 2 步 DWD + Sage，产物前缀 storypi">
+            {presetBusy ? '载入中…' : '⚡ 故事 pi 画布'}
           </button>
           <button className="btn" onClick={() => fitView({ padding: 0.15, duration: 500 })}>适应画布</button>
           <button className="btn" onClick={deleteSelection} disabled={!selectedCount}
@@ -364,7 +374,10 @@ function Canvas() {
                 : k === 'duostage' ? '#f472b6'
                 : k === 'pikastage' ? '#38bdf8'
                 : k === 'storystage' ? '#fbbf24'
+                : k === 'storypikastage' ? '#38bdf8'
+                : k === 'storypistage' ? '#fbbf24'
                 : k === 'refimage' ? '#f9a8d4'
+                : k === 'videoref' ? '#38bdf8'
                 : k === 'workflow' ? '#818cf8' : '#93c5fd';
             }} />
           </ReactFlow>

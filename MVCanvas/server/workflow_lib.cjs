@@ -30,6 +30,8 @@ const SEED_CONTROL = new Set(['fixed', 'increment', 'decrement', 'randomize']);
 const WIDGET_TYPES = new Set(['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COMBO']);
 const IMAGE_LOADERS = new Set(['LoadImage', 'LoadImageMask', 'ImageLoad']);
 const AUDIO_LOADERS = new Set(['LoadAudio']);
+/** 动作迁移用的视频加载器：VHS_LoadVideo 的 video 是动态 COMBO（列出 input 目录里的视频） */
+const VIDEO_LOADERS = new Set(['VHS_LoadVideo', 'LoadVideo', 'VideoLoad']);
 const TEXT_WIDGET_NAMES = new Set(['text', 'prompt', 'value', 'string', 'positive', 'negative', 'prompt_text']);
 
 // ---------------------------------------------------------------- 扫描
@@ -107,9 +109,9 @@ function readWidgets(node, specs) {
   return out;
 }
 
-/** 从 UI 工作流 JSON 里识别可绑定的槽位（图片/音频/提示词/种子/宽高） */
+/** 从 UI 工作流 JSON 里识别可绑定的槽位（图片/音频/视频/提示词/种子/宽高） */
 function detectSlots(wf, oi) {
-  const slots = { image: [], audio: [], prompt: [], seed: [], width: [], height: [], classes: [], missing: new Set() };
+  const slots = { image: [], audio: [], video: [], prompt: [], seed: [], width: [], height: [], classes: [], missing: new Set() };
   for (const n of wf.nodes || []) {
     if (SKIP_TYPES.has(n.type)) continue;
     if (n.mode === 4 || n.mode === 2) continue;
@@ -120,6 +122,7 @@ function detectSlots(wf, oi) {
       if (s.socketOnly) continue;
       if (IMAGE_LOADERS.has(n.type) && s.name === 'image') slots.image.push({ node: String(n.id), input: 'image' });
       else if (AUDIO_LOADERS.has(n.type) && (s.name === 'audio' || s.name === 'file')) slots.audio.push({ node: String(n.id), input: s.name });
+      else if (VIDEO_LOADERS.has(n.type) && (s.name === 'video' || s.name === 'file')) slots.video.push({ node: String(n.id), input: s.name });
       else if (TEXT_WIDGET_NAMES.has(s.name) && s.type === 'STRING') slots.prompt.push({ node: String(n.id), input: s.name });
       else if (s.name === 'seed' || s.name === 'noise_seed') slots.seed.push({ node: String(n.id), input: s.name });
       else if (s.name === 'width') slots.width.push({ node: String(n.id), input: 'width' });
@@ -128,7 +131,7 @@ function detectSlots(wf, oi) {
   }
   return {
     slots: {
-      image: slots.image, audio: slots.audio, prompt: slots.prompt,
+      image: slots.image, audio: slots.audio, video: slots.video, prompt: slots.prompt,
       seed: slots.seed, width: slots.width, height: slots.height,
     },
     classes: [...new Set(slots.classes)],
@@ -334,13 +337,13 @@ function createRunStore(baseDir) {
 
 /**
  * 启动一次工作流运行（立即返回 runId，后台异步执行并持续写 state.json）。
- * @param opts { workflows, runStore, outputsDir, mediaBase, workflowId, image, audio,
+ * @param opts { workflows, runStore, outputsDir, mediaBase, workflowId, image, image2, audio, video,
  *               prompt, seed, width, height, patch, outputName, ttlSeconds }
  */
 function startRun(opts) {
   const {
     workflows, runStore, outputsDir, workflowId,
-    image, image2, audio, prompt, seed, width, height, patch, outputName, ttlSeconds = 3600,
+    image, image2, audio, video, prompt, seed, width, height, patch, outputName, ttlSeconds = 3600,
   } = opts;
 
   const wf = workflows.find((w) => w.id === workflowId);
@@ -367,7 +370,7 @@ function startRun(opts) {
   (async () => {
     try {
       const ui = JSON.parse(fs.readFileSync(wf.file, 'utf8'));
-      const oi = await objectInfo();
+      let oi = await objectInfo();
       const detected = detectSlots(ui, oi);
       if (detected.missing.length) {
         log(`⚠ 有节点类未安装：${detected.missing.join(', ')}（相关节点会被跳过）`);
@@ -397,6 +400,13 @@ function startRun(opts) {
         const name = copyToComfyInput(audio);
         detected.slots.audio.forEach((s) => put(s.node, s.input, name));
         log(`音频 → ${name}`);
+      }
+      if (video && detected.slots.video.length && fs.existsSync(video)) {
+        const name = copyToComfyInput(video);
+        // VHS_LoadVideo 的 video 是列出 input 目录的动态 COMBO，新拷进去的文件要刷新定义
+        oi = await objectInfo(true);
+        detected.slots.video.forEach((s) => put(s.node, s.input, name));
+        log(`动作参考视频 → ${name}`);
       }
       if (prompt && detected.slots.prompt.length) {
         detected.slots.prompt.forEach((s) => put(s.node, s.input, prompt));
