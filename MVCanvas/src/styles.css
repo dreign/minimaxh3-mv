@@ -400,6 +400,19 @@ textarea.wf-input { resize: vertical; line-height: 1.35; }
   max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .bot-shot-prompt { width: 100%; resize: vertical; font-size: 11px; margin-top: 5px; }
+/* 音乐 MV：段落时间序条带 */
+.music-timeline { margin-top: 8px; }
+.music-bands {
+  position: relative; height: 18px; margin-top: 4px; border-radius: 4px;
+  background: #eef2f7; overflow: hidden; border: 1px solid #dbe3ee;
+}
+.music-band { position: absolute; top: 0; bottom: 0; opacity: .85; border-right: 1px solid rgba(255,255,255,.7); }
+.band-intro { background: #94a3b8; }
+.band-verse { background: #60a5fa; }
+.band-prechorus { background: #a78bfa; }
+.band-chorus { background: #f472b6; }
+.band-bridge { background: #fbbf24; }
+.band-outro { background: #34d399; }
 .bot-shot-motion {
   display: flex; align-items: center; gap: 6px; margin-top: 5px;
   padding: 3px 6px; border-radius: 5px; background: #f5f3ff;

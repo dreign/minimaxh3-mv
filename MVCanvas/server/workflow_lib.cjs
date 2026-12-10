@@ -7,8 +7,11 @@ const { randomBytes } = require('crypto');
 
 const HOME = os.homedir();
 const COMFY_URL = process.env.COMFY_URL || 'http://127.0.0.1:8188';
-const COMFY_INPUT = process.env.COMFY_INPUT || path.join(HOME, 'ComfyUI-Shared', 'input');
-const COMFY_OUTPUT = process.env.COMFY_OUTPUT || path.join(HOME, 'ComfyUI-Shared', 'output');
+// ComfyUI 实际运行的 input/output 目录。默认取 F:\comfyui（本机实测），
+// 目录不存在时回退到 ComfyUI-Shared；始终可用 COMFY_INPUT / COMFY_OUTPUT 环境变量覆盖。
+const COMFY_ROOT = process.env.COMFY_ROOT || (fs.existsSync('F:/comfyui/input') ? 'F:/comfyui' : path.join(HOME, 'ComfyUI-Shared'));
+const COMFY_INPUT = process.env.COMFY_INPUT || path.join(COMFY_ROOT, 'input');
+const COMFY_OUTPUT = process.env.COMFY_OUTPUT || path.join(COMFY_ROOT, 'output');
 
 /**
  * 默认扫描目录：ComfyUI 用户工作流目录。
@@ -398,6 +401,9 @@ function startRun(opts) {
         : null;
       if (audio && detected.slots.audio.length && fs.existsSync(audio)) {
         const name = copyToComfyInput(audio);
+        // LoadAudio 的 audio 是列出 input 目录的动态 COMBO：新拷进去的 mp3 必须刷新定义，
+        // 否则 ComfyUI 校验时看不见这个文件，报 "Invalid audio file"（视频槽位同理）。
+        oi = await objectInfo(true);
         detected.slots.audio.forEach((s) => put(s.node, s.input, name));
         log(`音频 → ${name}`);
       }

@@ -236,6 +236,7 @@ async function api(req, res, url) {
       presets.botDuo({ workspace: WORKSPACE }),
       presets.botPika6({ workspace: WORKSPACE }),
       presets.motionTransfer({ workspace: WORKSPACE }),
+      presets.musicMv({ workspace: WORKSPACE }),
       presets.storyPikaBot({ workspace: WORKSPACE }),
       presets.storyPiBot({ workspace: WORKSPACE }),
       presets.storyBot({ workspace: WORKSPACE }),
@@ -252,6 +253,7 @@ async function api(req, res, url) {
     if (id === 'bot-duo') return ok(res, presets.botDuo({ workspace: WORKSPACE }));
     if (id === 'bot-pika6') return ok(res, presets.botPika6({ workspace: WORKSPACE }));
     if (id === 'motion-transfer') return ok(res, presets.motionTransfer({ workspace: WORKSPACE }));
+    if (id === 'music-mv') return ok(res, presets.musicMv({ workspace: WORKSPACE }));
     if (id === 'story-pika') return ok(res, presets.storyPikaBot({ workspace: WORKSPACE }));
     if (id === 'story-pi') return ok(res, presets.storyPiBot({ workspace: WORKSPACE }));
     if (id === 'story-bot') return ok(res, presets.storyBot({ workspace: WORKSPACE }));
@@ -338,6 +340,22 @@ async function api(req, res, url) {
       result[kind] = !!(a && typeof a.path === 'string' && fs.existsSync(a.path) && fs.statSync(a.path).isFile());
     }
     return ok(res, result);
+  }
+
+  // 音乐时间序分析：节奏/段落/情绪，供音乐 MV 生成器切镜用。
+  // 直接调 music_analyze.py（纯 Python + ffmpeg，无第三方依赖），不走 pipeline 的 job 体系。
+  if (p === '/api/music-analyze' && req.method === 'POST') {
+    const b = await readBody(req);
+    if (!b.audio || !fs.existsSync(b.audio)) return fail(res, '音频文件不存在');
+    try {
+      const script = path.join(__dirname, 'music_analyze.py');
+      const out = execFileSync(PY, [script, b.audio], {
+        cwd: ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 10 * 60 * 1000,
+      });
+      const line = out.split('\n').find((x) => x.startsWith('RESULT '));
+      if (!line) throw new Error(out.slice(-800) || '音乐分析无输出');
+      return ok(res, JSON.parse(line.slice(7)));
+    } catch (e) { return fail(res, e.stderr?.toString().slice(-1500) || e.message); }
   }
 
   if (p === '/api/analyze' && req.method === 'POST') {

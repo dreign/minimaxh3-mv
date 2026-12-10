@@ -44,8 +44,11 @@ from pathlib import Path
 # 可用环境变量 COMFY_URL / COMFY_INPUT / COMFY_OUTPUT 覆盖，或命令行参数覆盖
 # ---------------------------------------------------------------------------
 COMFY_URL = os.environ.get("COMFY_URL", "http://127.0.0.1:8188")
-COMFY_INPUT = Path(os.environ.get("COMFY_INPUT", str(Path.home() / "ComfyUI-Shared" / "input")))
-COMFY_OUTPUT = Path(os.environ.get("COMFY_OUTPUT", str(Path.home() / "ComfyUI-Shared" / "output")))
+# ComfyUI 实际运行的 input/output 目录：默认 F:\comfyui（本机实测），
+# 不存在时回退到 ComfyUI-Shared；始终可用 COMFY_INPUT / COMFY_OUTPUT 环境变量覆盖。
+_COMFY_ROOT = Path(os.environ.get("COMFY_ROOT") or ("F:/comfyui" if Path("F:/comfyui/input").is_dir() else str(Path.home() / "ComfyUI-Shared")))
+COMFY_INPUT = Path(os.environ.get("COMFY_INPUT", str(_COMFY_ROOT / "input")))
+COMFY_OUTPUT = Path(os.environ.get("COMFY_OUTPUT", str(_COMFY_ROOT / "output")))
 DEFAULT_OUT_DIR = Path(__file__).resolve().parent / "输出"
 
 UNET_R2V = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"

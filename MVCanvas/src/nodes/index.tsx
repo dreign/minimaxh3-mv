@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Handle, Position, useNodeId, useReactFlow } from '@xyflow/react';
 import { api, pollJob } from '../api';
 import { useCanvas, missingAssets, songTitleFromAsset, type WfNodeConfig } from '../store';
-import type { Shot, WorkflowNodeInfo, WorkflowParam, WorkflowRun } from '../types';
+import type { Shot, WorkflowNodeInfo, WorkflowParam, WorkflowRun, MusicTimeline } from '../types';
 import { SCENE_PRESETS, matchScenePreset, pickRandomScene } from '../scenes';
 import {
   buildMotions, fillTemplate, DEFAULT_BOT_PROMPT, upgradeSingClause,
@@ -12,6 +12,10 @@ import {
 import {
   expandStory, fillStoryTemplate, DEFAULT_STORY_PROMPT, upgradeStoryTemplate,
 } from '../story';
+import {
+  buildMusicShots, toBotShots, DEFAULT_MUSIC_PROMPT, POSE_LOCK_MUSIC_PROMPT, SECTION_CN,
+  type MusicShot,
+} from '../music';
 import { runShotWithRetry } from '../retry';
 
 const SECTION_COLOR: Record<string, string> = {
@@ -243,6 +247,8 @@ export function RefImageNode() {
   const [error, setError] = useState('');
   const image = String(nodeData?.image || '');
   const imageName = String(nodeData?.imageName || '');
+  /** 同一个图片节点，label 里带「背景」就按背景图显示（音乐 MV 第2个连入的节点） */
+  const isBg = /背景|场景/.test(String(nodeData?.label || ''));
 
   const onFile = async (file?: File) => {
     if (!file || !nodeId) return;
@@ -258,14 +264,14 @@ export function RefImageNode() {
   };
 
   return (
-    <NodeShell label={String(nodeData?.label || '👤 人物参考图')} icon="👤" accent="#f9a8d4" width={252}>
+    <NodeShell label={String(nodeData?.label || '👤 人物参考图')} icon={isBg ? '🖼' : '👤'} accent={isBg ? '#93c5fd' : '#f9a8d4'} width={252}>
       <Handle type="source" position={Position.Right} id="out" />
       <input ref={inputRef} type="file" accept="image/*" hidden
         onChange={(e) => { onFile(e.target.files?.[0]); e.currentTarget.value = ''; }} />
       {image ? (
         <>
           <div className="asset-preview" style={{ height: 170 }}>
-            <img src={mediaUrl(image)} alt="人物参考图" />
+            <img src={mediaUrl(image)} alt={isBg ? '背景参考图' : '人物参考图'} />
           </div>
           <div className="row gap8 mt8">
             <div className="asset-name" style={{ flex: 1 }} title={imageName}>{imageName}</div>
@@ -276,11 +282,15 @@ export function RefImageNode() {
       ) : (
         <button className={`dropzone ${busy ? 'busy' : ''}`} onClick={() => inputRef.current?.click()}>
           <span className="drop-icon">＋</span>
-          <span>{busy ? '上传中…' : '点击上传人物图'}</span>
-          <small>清晰正脸 / 半身照</small>
+          <span>{busy ? '上传中…' : isBg ? '点击上传背景图' : '点击上传人物图'}</span>
+          <small>{isBg ? '空镜 / 场景照，不要带人物' : '清晰正脸 / 半身照'}</small>
         </button>
       )}
-      <div className="muted tiny-text mt8">连到「👥 双人bot导演台」：先连的算图1，后连的算图2</div>
+      <div className="muted tiny-text mt8">
+        {isBg
+          ? '连到「🎵 音乐 MV 生成器」作为第2张图（先连人物、后连背景）'
+          : '连到导演台：先连的算图1，后连的算图2'}
+      </div>
       {error && <div className="err">{error}</div>}
     </NodeShell>
   );
@@ -1131,16 +1141,22 @@ export function WorkflowNode() {
   const hasAudio = !!slots?.audio.length;
   const hasVideo = !!slots?.video.length;
   const hasPrompt = !!slots?.prompt.length;
-  /** 按连线顺序取第一个上游视频节点（动作迁移画布固定只有一条视频连线） */
-  const linkedVideoNode = nodeId && edges.some((e: any) => e.target === nodeId)
+  /** 按连线顺序取第一个上游素材节点（动作迁移画布：人物图 + 动作视频各一条连线） */
+  const upstreamOf = (kind: string) => nodeId && edges.some((e: any) => e.target === nodeId)
     ? edges.filter((e: any) => e.target === nodeId)
       .map((e: any) => allNodes.find((n: any) => n.id === e.source))
-      .find((n: any) => n?.data?.kind === 'videoref')
+      .find((n: any) => n?.data?.kind === kind)
     : undefined;
+  const linkedVideoNode = upstreamOf('videoref');
   const upstreamVideo = String(linkedVideoNode?.data?.video || '');
   const upstreamVideoName = String(linkedVideoNode?.data?.videoName || '');
   const videoSrc = upstreamVideo || videoPath;
   const videoLabel = upstreamVideo ? upstreamVideoName : videoName;
+  /** 人物参考图：优先取上游「👤 人物参考图」节点（refimage 把图存在自己的 nodeData 里，
+   *  不在全局 assets.image）；没有连线时才回退到全局素材区。动作迁移画布就走这条链路。 */
+  const linkedImageNode = upstreamOf('refimage');
+  const upstreamImage = String(linkedImageNode?.data?.image || '');
+  const imageSrc = upstreamImage || assets.image?.path || '';
   const hasSeed = !!slots?.seed.length;
   const hasDim = !!slots?.width.length && !!slots?.height.length;
 
@@ -1270,6 +1286,13 @@ export function WorkflowNode() {
     if (!wf) { setError('请选择工作流'); return; }
     if (!wf.readable) { setError('该工作流文件无法解析，请重新导出'); return; }
     setError('');
+    // 素材缺失时直接给出明确提示，不要让 ComfyUI 拿工作流默认图跑出校验错误
+    if (hasImage && useImage && !imageSrc) {
+      setError('缺少人物参考图：请在「👤 人物参考图」节点上传图片，或在本节点传参考图'); return;
+    }
+    if (hasVideo && useVideo && !videoSrc) {
+      setError('缺少动作参考视频：请在「🎞 动作参考视频」节点上传 mp4，或在本节点传视频'); return;
+    }
     // 画布预设节点：把当前控件值写回节点，保存画布 / 刷新后仍能复现
     if (cfg && nodeId) {
       setNodeWf(nodeId, { prompt, seed, width, height, outputName, useImage, useAudio, useVideo,
@@ -1278,7 +1301,7 @@ export function WorkflowNode() {
     try {
       const { runId } = await api.runWorkflow({
         workflowId: wf.id,
-        image: hasImage && useImage ? (assets.image?.path || null) : null,
+        image: hasImage && useImage ? (imageSrc || null) : null,
         image2: refImage2 || null,
         audio: hasAudio && useAudio ? (assets.audio?.path || null) : null,
         video: hasVideo && useVideo ? (videoSrc || null) : null,
@@ -1663,8 +1686,8 @@ type BotShot = {
  *  story=true 走故事画布：输入故事概要，拆镜时润色扩写到足够每镜长度，再逐镜生成。
  *  storyChain='pika'|'pi' 把故事画布固定成一条链（两个独立画布，不再需要回滚切换）；
  *  不传 storyChain 的是旧 storystage 节点，仍按 nodeData.workflowId 决定，兼容已保存的画布。 */
-function BotStageNodeInner({ duo = false, pika = false, story = false, storyChain }: {
-  duo?: boolean; pika?: boolean; story?: boolean; storyChain?: 'pika' | 'pi';
+function BotStageNodeInner({ duo = false, pika = false, story = false, storyChain, music = false }: {
+  duo?: boolean; pika?: boolean; story?: boolean; storyChain?: 'pika' | 'pi'; music?: boolean;
 }) {
   const nodeId = useNodeId();
   const { fitView } = useReactFlow();
@@ -1676,9 +1699,10 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
 
   // 两条故事画布各锁一条链：Pika6 6 步 / pi-H3 2 步 DWD + Sage。旧 storystage 仍读节点里保存的选择。
   const storyWfId = storyChain === 'pika' ? 'Minimax+H3+bot+Pika6' : 'Minimax+H3+bot+piH3-DWD2';
-  const workflowId = String(nodeData?.workflowId || (story ? storyWfId : pika ? 'Minimax+H3+bot+Pika6' : 'Minimax+H3+bot'));
-  /** 产物前缀：两个故事画布分开，互不覆盖 */
-  const storyPrefix = storyChain === 'pika' ? 'storypika' : storyChain === 'pi' ? 'storypi' : 'storystage';
+  // 音乐 MV 锁定 Pika6 6 步链；其它画布沿用各自选择
+  const workflowId = String(nodeData?.workflowId || (music || pika ? 'Minimax+H3+bot+Pika6' : story ? storyWfId : 'Minimax+H3+bot'));
+  /** 产物前缀：两个故事画布分开，互不覆盖；音乐 MV 独立前缀 */
+  const storyPrefix = music ? 'musicmv' : storyChain === 'pika' ? 'storypika' : storyChain === 'pi' ? 'storypi' : 'storystage';
   const [audioDur, setAudioDur] = useState(0);
   const [probeError, setProbeError] = useState('');
   const [start, setStart] = useState(String(nodeData?.audioStart ?? '0:00'));
@@ -1690,16 +1714,29 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
   const [aspect, setAspect] = useState(String(nodeData?.aspect ?? '9:16 (Portrait Widescreen)'));
   const [seed0, setSeed0] = useState(Number(nodeData?.baseSeed ?? params.seed ?? 2026112501));
   const [tpl, setTpl] = useState((() => {
-    const cleaned = stripTextHallucination(stripVerticalMotion(stripOldWardrobe(String(nodeData?.prompt ?? (story ? DEFAULT_STORY_PROMPT : DEFAULT_BOT_PROMPT)))));
+    const fallback = music ? DEFAULT_MUSIC_PROMPT : story ? DEFAULT_STORY_PROMPT : DEFAULT_BOT_PROMPT;
+    const cleaned = stripTextHallucination(stripVerticalMotion(stripOldWardrobe(String(nodeData?.prompt ?? fallback))));
     // 老故事画布的「画面纯净无多余元素」会压制背景/配角，载入时升级成正向描述
     // 两种画布都把演唱指令搬到人物描述后（旧模板排在句尾，模型会让人物全程闭嘴）
-    return story ? upgradeStoryTemplate(cleaned) : upgradeSingClause(cleaned);
+    return music ? cleaned : story ? upgradeStoryTemplate(cleaned) : upgradeSingClause(cleaned);
   })());
   /** 场景预设：默认随机抽一个；拆分镜时写进每镜提示词，随节点持久化。
    *  故事画布例外——场景本来就写在故事概要里，不能再抽独立场景（否则会混入「地铁站」等无关场景文本）。 */
-  const [scene, setScene] = useState(String(story ? '' : (nodeData?.scene ?? '')));
+  const [scene, setScene] = useState(String(nodeData?.scene ?? ''));
   /** 故事概要：用户写一小段故事，拆镜时由 story.ts 润色扩写到足够每镜长度 */
   const [synopsis, setSynopsis] = useState(String(nodeData?.synopsis ?? ''));
+  /** 音乐 MV：分析结果（段落/情绪/鼓点时间序）与拆镜范围 */
+  const [musicTimeline, setMusicTimeline] = useState<MusicTimeline | null>(() => (nodeData as any)?.musicTimeline || null);
+  const [musicBusy, setMusicBusy] = useState(false);
+  const [minSec, setMinSec] = useState(Number((nodeData as any)?.minSec ?? 3));
+  const [maxSec, setMaxSec] = useState(Number((nodeData as any)?.maxSec ?? 8));
+  /** 锁1·姿态锁定：身体大姿势/站姿/朝向严格保持参考图，允许面部表情+手部小幅动作，口型随 MP3 */
+  const [poseLock, setPoseLock] = useState(!!(nodeData as any)?.poseLock);
+  /** 锁2·背景锁定：严格取自背景图，忽略场景预设，并清掉景别文案里写死的街道等通用场景词 */
+  const [bgLock, setBgLock] = useState(!!(nodeData as any)?.bgLock);
+  /** 批量生成起点镜号（1-based）：从这一镜连续生成到最后一镜 */
+  const [runFrom, setRunFrom] = useState(1);
+  const bgImageRef = useRef<HTMLInputElement>(null);
   const sceneInitRef = useRef(false);
   useEffect(() => {
     if (story || sceneInitRef.current) return;
@@ -1774,10 +1811,12 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
       .filter((n: any) => n?.type === 'refimage');
     return nodeData?.duoSwap ? [...ups].reverse() : ups;
   })();
-  const ref1 = (duo || pika || story) ? String(orderedRefs[0]?.data?.image || nodeData?.refImage1 || '') : '';
-  const ref1Name = (duo || pika || story) ? String(orderedRefs[0]?.data?.imageName || nodeData?.refImage1Name || '') : '';
-  const ref2 = duo ? String(orderedRefs[1]?.data?.image || nodeData?.refImage2 || '') : '';
-  const ref2Name = duo ? String(orderedRefs[1]?.data?.imageName || nodeData?.refImage2Name || '') : '';
+  const ref1 = (duo || pika || story || music) ? String(orderedRefs[0]?.data?.image || nodeData?.refImage1 || '') : '';
+  const ref1Name = (duo || pika || story || music) ? String(orderedRefs[0]?.data?.imageName || nodeData?.refImage1Name || '') : '';
+  // music 模式：图2背景取自第 2 个连进来的图片节点（先连人物、后连背景）；兼容老画布内嵌 bgImage
+  const ref2 = (duo || music) ? String(orderedRefs[1]?.data?.image || (music ? (nodeData as any)?.bgImage : nodeData?.refImage2) || '') : '';
+  const ref2Name = (duo || music) ? String(orderedRefs[1]?.data?.imageName || (music ? (nodeData as any)?.bgImageName : nodeData?.refImage2Name) || '') : '';
+  const bgLinkedName = music ? String(orderedRefs[1]?.data?.imageName || '') : '';
   const duoSwap = !!nodeData?.duoSwap;
   /** 上游连着几个「人物参考图」节点（用于提示用户还差几个） */
   const refLinked = orderedRefs.length;
@@ -1901,10 +1940,13 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
    *  保证重跑可复现。空字符串＝当时还没传该素材，运行时回退到画布当前素材（先拆后传也能用）。
    *  双人版 refImage/refImage2 分别是图1/图2，person 字段只决定谁出镜，换人不丢素材。 */
   const snapshotShotAssets = (): Partial<BotShot> => {
-    const primary = duo || pika || story ? ref1 : (assets.image?.path || '');
-    const primaryName = duo || pika || story ? ref1Name : (assets.image?.name || '');
-    const second = duo ? ref2 : (refImage2 || '');
-    const secondName = duo ? ref2Name : (refImage2Name || '');
+    const primary = duo || pika || story || music ? ref1 : (assets.image?.path || '');
+    const primaryName = duo || pika || story || music ? ref1Name : (assets.image?.name || '');
+    // music：背景图作第二参考图（图1人物、图2场景）——优先上游连进来的第 2 个图片节点，兼容老画布内嵌 bgImage
+    const bgImage = String((nodeData as any)?.bgImage || '');
+    const bgName = String((nodeData as any)?.bgImageName || '');
+    const second = music ? (ref2 || bgImage) : duo ? ref2 : (refImage2 || '');
+    const secondName = music ? (ref2Name || bgName) : duo ? ref2Name : (refImage2Name || '');
     return {
       refImage: primary,
       refImageName: primaryName,
@@ -1913,6 +1955,66 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
       audio: assets.audio?.path || '',
       audioName: assets.audio?.name || '',
     };
+  };
+
+  /** 音乐 MV：上传背景参考图（图2场景），存到节点数据并随画布持久化。
+   *  图1人物来自上游 refimage，图2背景来自这里；两图在生成时分别注入 Pika6 的 ref_image_0/1。 */
+  const pickBgImage = async (file?: File) => {
+    if (!file || !nodeId) return;
+    setMusicBusy(true); setError('');
+    try {
+      const a = await api.upload('image', file);
+      useCanvas.getState().setNodeData(nodeId, { bgImage: a.path, bgImageName: file.name } as any);
+    } catch (e: any) { setError(`背景图上传失败：${e.message}`); }
+    finally { setMusicBusy(false); }
+  };
+  const clearBgImage = () => {
+    if (nodeId) useCanvas.getState().setNodeData(nodeId, { bgImage: '', bgImageName: '' } as any);
+  };
+
+  /** 音乐 MV：先分析 MP3 得到时间序（节奏/段落/情绪），再由 music.ts 生成 3~8 秒分镜。 */
+  const analyzeMusic = async () => {
+    if (!assets.audio?.path) { setError('缺少歌曲 MP3：先在「① 歌曲 MP3」节点上传'); return; }
+    setMusicBusy(true); setError(''); setNotice('');
+    try {
+      const tl = await api.musicAnalyze(assets.audio.path);
+      setMusicTimeline(tl);
+      const s = Math.floor(parseClock(start));
+      const cuts = buildMusicShots(tl, {
+        minSeconds: minSec, maxSeconds: maxSec, seed: seed0,
+        scene, promptTemplate: tpl, poseLock, bgLock,
+      })
+        // 起点偏移：分析是整首歌，画布只做 start 之后的一段
+        .filter((x) => x.end > s)
+        .map((x) => ({
+          ...x,
+          start: Math.max(x.start, s),
+          prompt: x.prompt,
+        }));
+      const list: BotShot[] = cuts.map((x) => {
+        const bg = ref2 || String((nodeData as any)?.bgImage || '');
+        const bgName = ref2Name || String((nodeData as any)?.bgImageName || '');
+        return {
+          n: x.n,
+          label: `镜${x.n} · ${x.seconds}s · ${SECTION_CN[x.section] || x.section} · ${x.mood}`,
+          start: clock(x.start), end: clock(x.end), seconds: Math.max(1, Math.round(x.end - x.start)),
+          prompt: x.prompt, motion: x.motion.text, motionLabel: x.motion.label,
+          seed: seed0 + x.n, status: 'idle',
+          refImage: ref1, refImageName: ref1Name,
+          refImage2: bg, refImage2Name: bgName,
+          audio: assets.audio!.path, audioName: assets.audio!.name,
+          story: `${SECTION_CN[x.section] || x.section} · ${x.mood}，${x.expression}，${x.action}`,
+          section: x.section, mood: x.mood,
+        } as BotShot;
+      });
+      setShots(list);
+      setResult(null); setOpen(null);
+      persist({ shots: list, result: null, musicTimeline: tl as any, minSec, maxSec, poseLock, bgLock,
+        bgImage: (nodeData as any)?.bgImage || '', bgImageName: (nodeData as any)?.bgImageName || '' });
+      setNotice(`音乐分析完成：${tl.bpm || '?'} BPM，${(tl.sections || []).length} 个段落，拆出 ${list.length} 镜`);
+      window.setTimeout(() => fitView({ padding: 0.1, duration: 450 }), 260);
+    } catch (e: any) { setError(`音乐分析失败：${e.message}`); }
+    finally { setMusicBusy(false); }
   };
 
   /** 按 MP3 时长拆分镜：整数秒 + 运镜轮换 + 逐镜独立种子。
@@ -2043,7 +2145,7 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
     p[roles.crop] = { start_time: shot.start, end_time: shot.end };
     p[roles.res] = { aspect_ratio: aspect, megapixels: Number(mp) || 0.6, multiple: 32 };
     p[roles.seed] = { noise_seed: shot.seed };
-    p[roles.combine] = { filename_prefix: `${story ? storyPrefix : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}/S${shot.n}`, frame_rate: 24 };
+    p[roles.combine] = { filename_prefix: `${story || music ? storyPrefix : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}/S${shot.n}`, frame_rate: 24 };
     // Pika6 的 6 步写死在 ManualSigmas；pi-H3 的 2 步写死在 pi-Flow Scheduler + DWD 适配器。
     // 两条链都不要被画布上的「采样步数」覆盖，否则 2 步会被改成 6 步、进度估算也会失真。
     if (roles.sched && !pika && !story) p[roles.sched] = { steps: Math.max(1, Math.round(steps)) };
@@ -2087,7 +2189,7 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
       const shot = shots[idx];
       if (!shot) return false;
       if (duo) return !(shot.refImage || ref1) || !(shot.refImage2 || ref2);
-      if (pika || story) return !(shot.refImage || ref1);
+      if (pika || story || music) return !(shot.refImage || ref1);
       return !(shot.refImage || assets.image?.path);
     });
     if (missIdx !== undefined) {
@@ -2161,8 +2263,9 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
       const shotImage2 = shot.refImage2 || ref2;
       const mainImage = duo
         ? (shot.person === 2 ? shotImage2 : shotImage1)
-        : ((pika || story) ? shotImage1 : (shot.refImage || assets.image!.path));
-      const extraImage = duo ? null : ((shot.refImage2 || refImage2) || null);
+        : ((pika || story || music) ? shotImage1 : (shot.refImage || assets.image!.path));
+      // music：第二张图＝背景，回退到上游连进来的第 2 个图片节点（ref2）
+      const extraImage = duo ? null : ((shot.refImage2 || (music ? ref2 : refImage2)) || null);
       const shotAudio = shot.audio || assets.audio!.path;
       if (!mainImage) throw new Error(`镜${shot.n} 没有人物参考图：给上游「👤 人物参考图」传图，或在本镜展开区手动指定`);
       const { runId } = await api.runWorkflow({
@@ -2175,7 +2278,7 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
         width: params.width,
         height: params.height,
         patch: patchFor({ ...shot, seed }),
-        outputName: `${story ? storyPrefix : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}_S${shot.n}`,
+        outputName: `${story || music ? storyPrefix : pika ? 'pikastage' : duo ? 'duostage' : 'botstage'}_S${shot.n}`,
       });
       // runId 立刻落盘：刷新/关页后还能靠它接回这一镜
       setOne(idx, { runId });
@@ -2332,10 +2435,10 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
 
   return (
     <NodeShell
-      label={String(nodeData?.label || (storyChain === 'pika' ? '📖 故事 Pika 画布' : storyChain === 'pi' ? '⚡ 故事 pi 画布'
+      label={String(nodeData?.label || (music ? '🎵 音乐 MV 生成器' : storyChain === 'pika' ? '📖 故事 Pika 画布' : storyChain === 'pi' ? '⚡ 故事 pi 画布'
         : story ? '📖 故事 bot 画布' : duo ? '👥 双人bot导演台' : pika ? '🎞 Pika6 bot 导演台' : 'bot 导演台'))}
-      icon={storyChain === 'pi' ? '⚡' : story ? '📖' : duo ? '👥' : pika ? '🎞' : '🎬'}
-      accent={storyChain === 'pika' ? '#38bdf8' : story ? '#fbbf24' : duo ? '#f472b6' : pika ? '#38bdf8' : '#a78bfa'}
+      icon={music ? '🎵' : storyChain === 'pi' ? '⚡' : story ? '📖' : duo ? '👥' : pika ? '🎞' : '🎬'}
+      accent={music ? '#34d399' : storyChain === 'pika' ? '#38bdf8' : story ? '#fbbf24' : duo ? '#f472b6' : pika ? '#38bdf8' : '#a78bfa'}
       width={430}>
       <Handle type="target" position={Position.Left} id="in" />
       <Handle type="source" position={Position.Right} id="out" />
@@ -2539,8 +2642,112 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
         </>
       )}
 
+      {music && (
+        <>
+          <div className="muted tiny-text mt4" title="音乐 MV 固定走 Pika6 6 步链；图1人物、图2背景分别注入参考图端口">
+            模型链固定：<b>{workflowId}</b>（Pika6 6步），产物前缀 <b>{storyPrefix}</b>
+          </div>
+          {/* 背景参考图：图2场景——用独立「🖼 背景参考图」节点连线进来（第2个连入的图片节点），与人物图一样 */}
+          <div className="row gap8 mt8" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <span className="muted tiny-text">🖼 背景参考图（图2场景）</span>
+            {bgLinkedName ? (
+              <span className="muted tiny-text" title="来自上游第 2 个连入的图片节点" style={{ color: '#34d399' }}>
+                ✓ 已连入：{bgLinkedName.slice(-18)}
+              </span>
+            ) : (
+              <span className="muted tiny-text" style={{ color: '#fbbf24' }}>
+                从左侧再连一个「🖼 背景参考图」节点进来（第2个连入的图片节点）；不连则只用图1
+              </span>
+            )}
+          </div>
+          {/* 兼容老画布：内嵌上传保留为兜底，新画布请改用上面的连线方式 */}
+          <div className="row gap8 mt4" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <button className="btn tiny ghost" disabled={musicBusy || busy}
+              onClick={() => bgImageRef.current?.click()}
+              title="兼容旧画布：也可直接在这里上传背景图；新画布建议用独立节点连线">
+              {musicBusy ? '处理中…' : (nodeData as any)?.bgImage ? '更换内嵌背景' : '＋ 内嵌上传（兼容）'}
+            </button>
+            {(nodeData as any)?.bgImage && <button className="btn tiny" onClick={clearBgImage}>清除</button>}
+            {(nodeData as any)?.bgImage && !bgLinkedName && (
+              <span className="muted tiny-text" title={(nodeData as any)?.bgImage}>
+                内嵌：{String((nodeData as any)?.bgImageName || '').slice(-18)}
+              </span>
+            )}
+            <input ref={bgImageRef} type="file" accept="image/*" hidden
+              onChange={(e) => { pickBgImage(e.target.files?.[0]); e.currentTarget.value = ''; }} />
+          </div>
+          {/* 锁1·姿态锁定：身体大姿势锁参考图，允许面部表情+手部小幅动作；锁2·背景锁定：严格取背景图、场景预设失效 */}
+          <label className="row gap8 mt8" style={{ alignItems: 'flex-start', cursor: 'pointer' }}
+            title="身体大姿势（站姿/坐姿/朝向/重心）严格保持人物参考图原样，但允许自然的面部表情与手指/手腕的小幅动作；口型仍随 MP3 开合。关闭则按音乐情绪自由表演（转身/走动/大幅摆动）">
+            <input type="checkbox" checked={poseLock}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setPoseLock(v);
+                // 仅在用户没手改模板时切换到对应模板，避免覆盖自定义文案
+                if (tpl.trim() === DEFAULT_MUSIC_PROMPT || tpl.trim() === POSE_LOCK_MUSIC_PROMPT) {
+                  const nextTpl = v ? POSE_LOCK_MUSIC_PROMPT : DEFAULT_MUSIC_PROMPT;
+                  setTpl(nextTpl); persist({ prompt: nextTpl });
+                }
+                persist({ poseLock: v } as any);
+              }}
+              style={{ marginTop: 3 }} />
+            <span>
+              <b>🧍 锁1·人物姿态锁定</b>
+              <span className="muted tiny-text" style={{ display: 'block' }}>
+                身体站姿/坐姿/朝向严格保持人物参考图，允许面部表情 + 手指手腕小幅动作，口型随 MP3。关闭则按音乐情绪自由表演。
+              </span>
+            </span>
+          </label>
+          <label className="row gap8 mt4" style={{ alignItems: 'flex-start', cursor: 'pointer' }}
+            title="背景严格取自背景参考图：场景预设（含下方「场景预设」文本框）全部失效，并清掉运镜景别文案里写死的街道/建筑等通用场景词，避免和你的背景图冲突">
+            <input type="checkbox" checked={bgLock}
+              onChange={(e) => { const v = e.target.checked; setBgLock(v); persist({ bgLock: v } as any); }}
+              style={{ marginTop: 3 }} />
+            <span>
+              <b>🖼 锁2·背景图锁定</b>
+              <span className="muted tiny-text" style={{ display: 'block' }}>
+                场景严格取自「🖼 背景参考图」，下方的「场景预设」与随机场景全部失效；同时清掉景别文案里自带的「街道/建筑」等提示词，防止污染你的背景。
+              </span>
+            </span>
+          </label>
+          <div className="row gap8 mt8" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <label className="bot-line" title="每镜最短秒数，太短 H3 出片不稳">最短
+              <input type="number" min={2} max={8} value={minSec}
+                onChange={(e) => { const v = Math.max(2, Math.min(8, Number(e.target.value) || 3)); setMinSec(v); persist({ minSec: v } as any); }} />秒</label>
+            <label className="bot-line" title="每镜最长秒数，太长显存吃紧">最长
+              <input type="number" min={3} max={8} value={maxSec}
+                onChange={(e) => { const v = Math.max(3, Math.min(8, Number(e.target.value) || 8)); setMaxSec(v); persist({ maxSec: v } as any); }} />秒</label>
+          </div>
+          <button className="btn primary" onClick={analyzeMusic} disabled={musicBusy || busy || !audioDur}
+            title="分析 MP3 的 BPM、段落（前奏/主歌/副歌/桥段/尾声）与情绪时间序，再按鼓点切成 3~8 秒镜头">
+            {musicBusy ? '🎵 分析中…' : '🎵 分析音乐并智能拆镜'}
+          </button>
+          {musicTimeline && (
+            <div className="music-timeline" title="音乐分析结果：段落与情绪随时间的分布">
+              <div className="muted tiny-text mt4">
+                {musicTimeline.bpm ? `${musicTimeline.bpm} BPM` : 'BPM 未知'} ·
+                {musicTimeline.duration.toFixed(1)}s ·
+                段落 {musicTimeline.sections.length} · 鼓点 {musicTimeline.beatCount}
+              </div>
+              <div className="music-bands">
+                {musicTimeline.sections.map((s, i) => (
+                  <div key={i} className={`music-band band-${s.section}`}
+                    style={{ left: `${(s.start / musicTimeline.duration) * 100}%`, width: `${Math.max(0.5, ((s.end - s.start) / musicTimeline.duration) * 100)}%` }}
+                    title={`${SECTION_CN[s.section] || s.section} ${s.start}s–${s.end}s`} />
+                ))}
+              </div>
+              <div className="muted tiny-text mt4">
+                段落：{musicTimeline.sections.slice(0, 12).map((s) => `${SECTION_CN[s.section] || s.section}[${Math.round(s.start)}-${Math.round(s.end)}s]`).join(' · ')}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
       {!story && <div className="scene-presets mt8">
-        <span className="muted tiny-text">场景预设</span>
+        <span className="muted tiny-text" style={music && bgLock ? { opacity: 0.45, textDecoration: 'line-through' } : undefined}>
+          场景预设{music ? (bgLock ? '（已开启锁2·背景锁定，此处失效）' : '（背景补充描述，可留空）') : ''}
+        </span>
         <button className="bot-chip" title="每次随机抽一个场景" onClick={() => { const v = pickRandomScene(); setScene(v); persist({ scene: v }); }}>🎲 随机</button>
         {SCENE_PRESETS.map((p) => (
           <button key={p.id} className={`bot-chip${matchScenePreset(scene)?.id === p.id ? ' on' : ''}`}
@@ -2549,16 +2756,20 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
       </div>}
       <label className="bot-line" title={story
         ? '故事版占位符：{story} 本镜扩写后的故事段落 / {motion} 整套运镜 / {size} 景别 / {angle} 机位 / {move} 镜头运动'
-        : '可用占位符：{motion} 整套运镜 / {scene} 当前场景 / {size} 景别 / {angle} 机位 / {move} 镜头运动。想完全自己写机位就只留 {size} 和 {angle}'}>
+        : music
+          ? '音乐版占位符：{motion} 运镜 / {section} 段落 / {mood} 情绪 / {expression} 表情 / {action} 动作 / {scene} 背景补充'
+          : '可用占位符：{motion} 整套运镜 / {scene} 当前场景 / {size} 景别 / {angle} 机位 / {move} 镜头运动。想完全自己写机位就只留 {size} 和 {angle}'}>
         {story ? (
           <>提示词模板（<code>{'{story}'}</code> 本镜故事、<code>{'{motion}'}</code> 整套运镜，也可拆用 <code>{'{size}'}</code> <code>{'{angle}'}</code> <code>{'{move}'}</code>）</>
+        ) : music ? (
+          <>提示词模板（<code>{'{motion}'}</code> 运镜、<code>{'{section}'}</code> 段落、<code>{'{mood}'}</code> 情绪、<code>{'{expression}'}</code> 表情、<code>{'{action}'}</code> 动作）</>
         ) : (
           <>提示词模板（<code>{'{scene}'}</code> 场景、<code>{'{motion}'}</code> 整套运镜，也可拆用 <code>{'{size}'}</code> <code>{'{angle}'}</code> <code>{'{move}'}</code>）</>
         )}
         <textarea rows={3} value={tpl} onChange={(e) => setTpl(e.target.value)} />
       </label>
 
-      <div className="row gap8 mt8" style={{ flexWrap: 'wrap' }}>
+      {!music && <div className="row gap8 mt8" style={{ flexWrap: 'wrap' }}>
         <button className="btn" onClick={split} disabled={!audioDur || busy}>
           {story ? '🧩 拆镜并改写故事' : '🧩 按 MP3 拆分镜'}</button>
         {shots.length > 0 && (
@@ -2570,7 +2781,15 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
               基准种子 {seed0} · {steps} 步/{mp}MP · 共 ≈ {estLabel}
             </span>
           : total > 0 && <span className="muted tiny-text">≈ {Math.max(1, Math.floor(total / Math.max(2, per)))} 镜 × {Math.max(2, per)}s</span>}
-      </div>
+      </div>}
+
+      {music && shots.length > 0 && (
+        <div className="row gap8 mt8" style={{ flexWrap: 'wrap' }}>
+          <span className="muted tiny-text">
+            基准种子 {seed0} · {steps} 步/{mp}MP · {minSec}–{maxSec}s · 共 {shots.length} 镜 ≈ {estLabel}
+          </span>
+        </div>
+      )}
 
       {shots.length > 0 && (
         <div className="bot-list">
@@ -2691,6 +2910,23 @@ function BotStageNodeInner({ duo = false, pika = false, story = false, storyChai
         {busy && <button className="btn" onClick={stop}>⏹ 停止</button>}
       </div>
 
+      {/* 从指定镜连续生成到最后一镜：适合补跑中段起的一段、或只重跑后几镜 */}
+      {shots.length > 1 && !busy && (
+        <div className="row gap8 mt8" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+          <label className="bot-line" title="选择起始镜号，从这一镜连续生成到最后一镜（已完成的镜会自动跳过，想强制重跑请展开该镜单独 ▶）">
+            从镜
+            <select value={runFrom} onChange={(e) => setRunFrom(Math.max(1, Math.min(shots.length, Number(e.target.value) || 1)))}>
+              {shots.map((s, i) => <option key={s.n ?? i} value={i + 1}>{s.n ?? i + 1}</option>)}
+            </select>
+            连续生成到末镜（第 {shots.length} 镜）
+          </label>
+          <button className="btn" disabled={readyToStitch || runFrom > shots.length}
+            onClick={() => runShots(shots.map((_, i) => i).filter((i) => i >= runFrom - 1))}>
+            ⏵ 生成镜 {runFrom}–{shots.length}
+          </button>
+        </div>
+      )}
+
       {shots.length > 0 && !readyToStitch && doneCount > 0 && (
         <div className="muted tiny-text mt8">
           断点续跑：已完成的 {doneCount} 镜不会重跑；中断/失败的镜先尝试接回原任务，接不回来才重新生成。
@@ -2748,6 +2984,8 @@ export const StoryStageNode = () => <BotStageNodeInner story />;
 export const StoryPikaStageNode = () => <BotStageNodeInner story storyChain="pika" />;
 /** 故事 pi 画布：pi-H3 2 步 DWD + Sage，产物前缀 storypi */
 export const StoryPiStageNode = () => <BotStageNodeInner story storyChain="pi" />;
+/** 音乐 MV 生成器：MP3 节奏/段落/情绪分析 → 3~8 秒智能分镜 → Pika6 逐镜生成 */
+export const MusicMvStageNode = () => <BotStageNodeInner music pika />;
 
 export function StitchNode() {
   const nodeId = useNodeId();
@@ -2898,6 +3136,7 @@ export const nodeTypes = {
   storystage: StoryStageNode,
   storypikastage: StoryPikaStageNode,
   storypistage: StoryPiStageNode,
+  musicmvstage: MusicMvStageNode,
 };
 
 // Keep a tiny helper used by the App for the timeline strip.

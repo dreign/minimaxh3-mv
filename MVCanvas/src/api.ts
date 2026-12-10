@@ -39,6 +39,12 @@ export const api = {
       method: 'POST', body: JSON.stringify({ assets }),
     }),
 
+  /** 音乐 MV 生成器：分析 MP3 的节奏/段落/情绪时间序 */
+  musicAnalyze: (audio: string) =>
+    request<import('./types').MusicTimeline>('/api/music-analyze', {
+      method: 'POST', body: JSON.stringify({ audio }),
+    }),
+
   analyze: (payload: { image: string | null; audio: string | null; lyrics: string | null; duration: number; maxShots: number; shotSeconds: number; scene?: string; useLyrics?: boolean; seed?: number }) =>
     request<{ duration: number; songDuration?: number; sceneEn?: string; sceneGroups?: SceneGroup[]; onsets: number; lyrics: { t: number; text: string }[]; shots: Shot[] }>('/api/analyze', {
       method: 'POST', body: JSON.stringify(payload),

@@ -213,20 +213,36 @@ npm start
 
 **实现位置**：`src/story.ts`（`splitStoryUnits` / `expandStory` / `fillStoryTemplate` / `DEFAULT_STORY_PROMPT`）；`src/nodes/index.tsx` 的 `BotStageNodeInner({ story, storyChain })` + `StoryPikaStageNode` / `StoryPiStageNode`（`StoryStageNode` 为旧画布兼容）+ 故事概要/单镜故事 UI + `storyPrefix`；`src/store.ts` 的 `NodeKind.storypikastage` / `storypistage`；`src/App.tsx` 的节点菜单/预设按钮/连线规则/配色；`server/presets.cjs` 的 `storyBotCanvas({ variant })` / `storyPikaBot()` / `storyPiBot()` + `server/server.js` 预设路由。
 
+### 🎵 音乐 MV 生成器（`GET /api/presets/music-mv`）
+
+「👤 人物参考图 + 🖼 背景参考图 + ① 歌曲 MP3 → 🎵 音乐 MV 生成器 → ⑩ 拼接」。生成器是 `BotStageNodeInner({ music, pika })` 变体：锁定 Pika6 6 步、产物前缀 `musicmv`；**背景参考图（图2场景）用独立 `refimage` 节点连线进来**（第2个连入），与人物图一致，节点内上传仅作老画布兼容。
+
+| 环节 | 实现 |
+|---|---|
+| 音乐分析 | `server/music_analyze.py`：ffmpeg 解码 + 纯 Python FFT 分频段能量 → onset/Kick-Snare-Hihat → BPM/节拍相位；段落（intro/verse/prechorus/chorus/bridge/outro）与情绪四象限。`POST /api/music-analyze` 返回时间序 |
+| 智能分镜 | `src/music.ts` `buildMusicShots()`：按段落边界与强鼓点切成 3~8 秒镜（可调），每镜配段落/情绪/表情/动作 + `motion.ts` 的景别机位运镜，生成前置演唱句的提示词 |
+| 🧍 锁1·人物姿态锁定 | 节点开关 `poseLock`：切到 `POSE_LOCK_MUSIC_PROMPT`，身体站姿/坐姿/朝向/重心严格保持参考图，允许面部表情 + 手指手腕小幅动作，口型随 MP3，运镜固定；关闭则按音乐情绪自由表演。切换自动换默认模板，手改模板不覆盖 |
+| 🖼 锁2·背景图锁定 | 节点开关 `bgLock`：场景严格取自背景参考图，「场景预设」失效（UI 划掉），背景句换 `BG_LOCK_CLAUSE`（不出现图2以外新场景），`stripScene()` 清掉景别文案里写死的街道/建筑/店铺/行人/屋顶词；两锁可独立或组合开 |
+| 连续生成 | 「从镜 N 连续生成到末镜」按钮：`runShots(shots[i>=N-1])`，从起点镜跑到最后一镜，已完成的自动跳过 |
+| 双参考图 | 图1人物、图2背景都由上游 `refimage` 节点连线进来（第2个连入的是背景），写进 `shot.refImage2`，`runWorkflow({ image, image2 })` 后由 `workflow_lib.attachExtraRefImage` 接到 `MiniMaxH3ReferenceToVideo.ref_image_1`；节点内上传仅老画布兼容 |
+| 生成/拼接 | 复用导演台逐镜运行：断点续跑、重试 3 次跳过、逐镜换素材/提示词、自动铺原曲拼接 |
+
+**实现位置**：`src/music.ts`、`server/music_analyze.py`、`src/nodes/index.tsx` 的 `MusicMvStageNode`、`src/store.ts` 的 `NodeKind.musicmvstage`、`App.tsx` 按钮与连线规则、`server/presets.cjs` 的 `musicMv()`、`server/server.js` 的 `music-mv` / `music-analyze` 路由。
+
 ### 🎭 动作迁移画布（`GET /api/presets/motion-transfer`）
 
 顶部 **🎭 动作迁移画布** 载入「👤 人物参考图 + 🎞 动作参考视频 → 🧩 动作迁移画布」。工作流 `Minimax+H3+动作迁移`（项目根目录与 ComfyUI workflows 目录各一份）由 `MiniMaxH3+动作迁移.json` 改造，把秒数/fps/分辨率/步数给了可直接运行的默认值。
 
 | 项目 | 说明 |
 |---|---|
-| 人物图 | `refimage` 节点 → `LoadImage` #8：人物身份、脸、服装、背景的唯一来源 |
+| 人物图 | `refimage` 节点 → `LoadImage` #8：人物身份、脸、服装、背景的唯一来源；`WorkflowNode.onRun` 从上游节点取图（没有 refimage 连线才回退全局素材区），缺图时直接提示而不提交 |
 | 动作视频 | `videoref` 节点 → `VHS_LoadVideo` #22：只取动作/节奏/镜头时序，不带入视频里的人物与场景；也可在 workflow 节点内直接上传兜底 |
 | 提示词 | #10 动作目标由节点 prompt 绑定；#11 主体一致性、#13 图像描述由预设 patch 写死，防止通用 prompt 槽位把三段覆盖成同一句 |
 | 默认参数 | #7 秒数=8（17n+5 帧对齐）、#12 fps=24、#9 最长边=1024、#14 steps=8（euler）；都能在「⚙ 节点参数」里改 |
 | 输出 | 工作流 `VHS_VideoCombine` → `wfResults[nodeId]`，拼接节点按连线顺序收片 |
 | 后端 | `workflow_lib` 新增 `VIDEO_LOADERS` / `slots.video`，上传走 `/api/upload` 的 `kind=video`，提交前拷进 ComfyUI input 并强制刷新动态 COMBO 定义 |
 
-**实现位置**：新节点 `src/nodes/index.tsx` 的 `VideoRefNode` + `WorkflowNode` 的 `useVideo`/`videoSrc` 绑定；`src/store.ts` 的 `NodeKind.videoref` 与 `WfNodeConfig.video`；`src/api.ts` 的 `upload('video')` 与 `runWorkflow({ video })`；`server/workflow_lib.cjs` 的视频槽位/绑定；`server/presets.cjs` 的 `motionTransfer()`；`server/server.js` 的 `motion-transfer` 路由。
+**实现位置**：新节点 `src/nodes/index.tsx` 的 `VideoRefNode` + `WorkflowNode` 的 `useVideo`/`videoSrc` 与 `imageSrc`（上游 refimage）绑定；`src/store.ts` 的 `NodeKind.videoref` 与 `WfNodeConfig.video`；`src/api.ts` 的 `upload('video')` 与 `runWorkflow({ video })`；`server/workflow_lib.cjs` 的视频槽位/绑定；`server/presets.cjs` 的 `motionTransfer()`；`server/server.js` 的 `motion-transfer` 路由。
 
 #### 提速（608×1056 / 192 帧实测，同一台 5080 Laptop）
 

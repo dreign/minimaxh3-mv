@@ -1,3 +1,18 @@
+/** 音乐 MV 生成器：音乐时间序描述（节奏 / 段落 / 情绪） */
+export interface MusicTimeline {
+  duration: number;
+  sampleRate: number;
+  hop: number;
+  bpm: number;
+  beatPeriod: number;
+  beatCount: number;
+  beats: { kind: 'kick' | 'snare' | 'hihat'; t: number; strength: number }[];
+  onsets: { kind: 'kick' | 'snare' | 'hihat'; t: number; strength: number }[];
+  sections: { start: number; end: number; section: string; energy: number; centroid: number }[];
+  moods: { start: number; end: number; mood: string; arousal: number; valence: number; energy: number; brightness: number }[];
+  thresholds: Record<string, number>;
+}
+
 export type AssetKind = 'image' | 'audio' | 'lyrics';
 
 export interface Asset {

@@ -5,7 +5,7 @@ import type { Asset, AssetKind, Analysis, Params, Shot, JobState, Keyframe, Work
 import { DEFAULT_PARAMS } from './types';
 import { pickRandomScene } from './scenes';
 
-export type NodeKind = 'image' | 'refimage' | 'videoref' | 'audio' | 'lyrics' | 'analyze' | 'storyboard' | 'keyframe' | 'generate' | 'export' | 'workflow' | 'stitch' | 'botstage' | 'duostage' | 'pikastage' | 'storystage' | 'storypikastage' | 'storypistage';
+export type NodeKind = 'image' | 'refimage' | 'videoref' | 'audio' | 'lyrics' | 'analyze' | 'storyboard' | 'keyframe' | 'generate' | 'export' | 'workflow' | 'stitch' | 'botstage' | 'duostage' | 'pikastage' | 'storystage' | 'storypikastage' | 'storypistage' | 'musicmvstage';
 
 /** 片名默认从 MP3 文件名取：去掉扩展名，以及上传时加的 `audio_<时间戳>_` 前缀 */
 export function songTitleFromAsset(asset: Asset | null): string {
@@ -262,7 +262,7 @@ interface CanvasState {
   setKeyframes: (kfs: Keyframe[], size?: { width: number; height: number }) => void;
   onNodesChange: (changes: any) => void;
   onEdgesChange: (changes: any) => void;
-  addNode: (kind: NodeKind) => void;
+  addNode: (kind: NodeKind, label?: string) => void;
   /** 最近一次删除的节点/连线快照，用于撤销（点击或 Ctrl+Z） */
   lastDeleted: DeletedSnapshot | null;
   /** 删除节点，并连带删掉所有挂在它身上的连线；一次删除只留一个撤销快照 */
@@ -430,7 +430,7 @@ export const useCanvas = create<CanvasState>((set, get) => ({
   onNodesChange: (changes) => set({ nodes: applyNodeChanges(changes, get().nodes) }),
   onEdgesChange: (changes) => set({ edges: applyEdgeChanges(changes, get().edges) }),
 
-  addNode: (kind) => {
+  addNode: (kind, labelOverride) => {
     const labels: Record<NodeKind, string> = {
       image: '人物参考图', refimage: '👤 人物参考图', videoref: '🎞 动作参考视频', audio: '歌曲 MP3', lyrics: '歌词 LRC/TXT',
       analyze: '节拍与歌词分析', storyboard: '分镜台', keyframe: '分镜首帧图',
@@ -438,10 +438,11 @@ export const useCanvas = create<CanvasState>((set, get) => ({
       stitch: '拼接成片', botstage: 'bot 导演台', duostage: '👥 双人bot导演台',
       pikastage: '🎞 Pika6 bot 导演台', storystage: '📖 故事 bot 画布（旧）',
       storypikastage: '📖 故事 Pika 画布', storypistage: '⚡ 故事 pi 画布',
+      musicmvstage: '🎵 音乐 MV 生成器',
     };
     const n = get().nodes.length;
     set({
-      nodes: [...get().nodes, makeNode(`${kind}-${Date.now()}`, kind, labels[kind], 120 + (n % 4) * 180, 620 + Math.floor(n / 4) * 120)],
+      nodes: [...get().nodes, makeNode(`${kind}-${Date.now()}`, kind, labelOverride || labels[kind], 120 + (n % 4) * 180, 620 + Math.floor(n / 4) * 120)],
     });
   },
 

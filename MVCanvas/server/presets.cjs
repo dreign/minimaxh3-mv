@@ -509,4 +509,64 @@ function motionTransfer({ workspace, workflowId = 'Minimax+H3+动作迁移' }) {
   };
 }
 
-module.exports = { botMvCanvas, botMvAuto, botDuo, botPika6, storyBotCanvas, storyPikaBot, storyPiBot, storyBot, motionTransfer, storyboardFlow, SHOTS };
+/** 音乐 MV 生成器：人物图 + 背景图 + MP3 → 节奏/段落/情绪分析 → 3~8s 智能分镜 → Pika6 逐镜生成。 */
+function musicMv({ workspace, workflowId = 'Minimax+H3+bot+Pika6' }) {
+  const assetsDir = path.join(workspace, 'assets');
+  const audio = firstFile(assetsDir, (f) => /\.(mp3|m4a|wav)$/i.test(f));
+  const node = (id, kind, label, x, y, data = {}) => ({ id, type: kind, position: { x, y }, data: { kind, label, ...data } });
+
+  const nodes = [
+    node('mv-ref', 'refimage', '👤 人物参考图', -420, 60),
+    node('mv-bg', 'refimage', '🖼 背景参考图', -420, 300),
+    node('mv-audio', 'audio', '① 歌曲 MP3', -420, 560),
+    node('mv-stage', 'musicmvstage', '🎵 音乐 MV 生成器', 40, 180, {
+      workflowId,
+      audioStart: '0:00',
+      shotSeconds: 6,
+      megapixels: 0.6,
+      steps: 6,
+      aspect: '9:16 (Portrait Widescreen)',
+      baseSeed: 2026121101,
+      autoStitch: true,
+      title: '', fade: 0.6,
+      outputName: 'MusicMV_成片',
+      minSec: 3, maxSec: 8,
+      scene: '',
+      shots: [],
+    }),
+    node('mv-stitch', 'stitch', '⑩ 拼接成片', 620, 180, {
+      start: '0:00', title: '', fade: 0.6, outputName: 'MusicMV_拼接',
+    }),
+  ];
+  const edges = [
+    // 顺序要保证：图1人物（mv-ref）先连、图2背景（mv-bg）后连，导演台按连线顺序取 ref1/ref2
+    { id: 'e-mv-ref', source: 'mv-ref', sourceHandle: 'out', target: 'mv-stage', targetHandle: 'in', animated: true, style: { stroke: '#f9a8d4' } },
+    { id: 'e-mv-bg', source: 'mv-bg', sourceHandle: 'out', target: 'mv-stage', targetHandle: 'in', animated: true, style: { stroke: '#93c5fd' } },
+    { id: 'e-mv-aud', source: 'mv-audio', sourceHandle: 'out', target: 'mv-stage', targetHandle: 'in', animated: true, style: { stroke: '#60a5fa' } },
+    { id: 'e-mv-out', source: 'mv-stage', sourceHandle: 'out', target: 'mv-stitch', targetHandle: 'in', animated: true, style: { stroke: '#34d399' } },
+  ];
+  const missing = [];
+  if (!audio) missing.push('歌曲 MP3（workspace/assets）');
+
+  return {
+    id: 'music-mv',
+    name: '🎵 音乐 MV 生成器 · 节奏/段落/情绪智能分镜',
+    note: '上传人物图 + 背景图 + MP3，点「分析音乐并智能拆镜」：后端检测 BPM、段落（前奏/主歌/副歌/桥段/尾声）与情绪时间序，结合机位运镜、人物表情/动作切成 3~8 秒镜头，再走 Pika6 逐镜生成并拼接。产物前缀 musicmv。',
+    workflowId,
+    nodes,
+    edges,
+    shots: [],
+    assets: {
+      image: null,
+      audio: audio ? { name: path.basename(audio), path: audio, url: assetUrl(audio, 'assets') } : null,
+      lyrics: null,
+    },
+    params: {
+      width: 608, height: 1056, fps: 24, steps: 6, turbo: true,
+      seed: 2026121101, useLyrics: false, burnSubs: false, duration: 0, scene: '',
+    },
+    missing,
+  };
+}
+
+module.exports = { botMvCanvas, botMvAuto, botDuo, botPika6, storyBotCanvas, storyPikaBot, storyPiBot, storyBot, motionTransfer, musicMv, storyboardFlow, SHOTS };
